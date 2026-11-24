@@ -414,8 +414,7 @@ async function probeEpub(file) {
 async function buildEpub(record, blob) {
   const pkg = await loadEpubPackage(blob);
   const { zip, index, spine, meta } = pkg;
-  const imageCache = new Map();
-  const objectUrls = new Set();
+  const imageUrls = new Map();
   const skippedChapters = [];
 
   const parsed = [];
@@ -431,36 +430,27 @@ async function buildEpub(record, blob) {
 
     const chapterDir = dirname(item.href);
 
-    // inline images → object URLs
-    const imgs = Array.from(doc.querySelectorAll('img[src], image'));
-    await Promise.all(imgs.map(async img => {
+    // Inline images keep only their archive path. The bytes are materialised
+    // for the chapter on screen, so an illustrated book costs one chapter of
+    // image memory instead of the whole file.
+    for (const img of doc.querySelectorAll('img[src], image')) {
       const attr = img.tagName.toLowerCase() === 'image'
         ? (img.getAttribute('href') || img.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || '')
         : img.getAttribute('src');
-      if (!attr || /^(https?:|data:|blob:)/i.test(attr)) return;
+      if (!attr || /^(https?:|data:|blob:)/i.test(attr)) continue;
       const path = resolveHref(chapterDir, attr);
-      let url = imageCache.get(path.toLowerCase());
-      if (!url) {
-        const imgFile = findZip(index, path);
-        if (!imgFile) { img.remove(); return; }
-        try {
-          const bytes = await imgFile.async('uint8array');
-          const mime = MIME_BY_EXT[extOf(path)] || 'image/jpeg';
-          url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-          imageCache.set(path.toLowerCase(), url);
-          objectUrls.add(url);
-        } catch { img.remove(); return; }
-      }
+      if (!findZip(index, path)) { img.remove(); continue; }
+      img.setAttribute('data-epub-src', path);
       if (img.tagName.toLowerCase() === 'image') {
-        img.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', url);
-        img.setAttribute('href', url);
+        img.removeAttribute('href');
+        img.removeAttributeNS('http://www.w3.org/1999/xlink', 'href');
       } else {
-        img.setAttribute('src', url);
+        img.removeAttribute('src');
+        img.removeAttribute('srcset');
         img.setAttribute('loading', 'lazy');
         img.setAttribute('decoding', 'async');
-        img.removeAttribute('srcset');
       }
-    }));
+    }
 
     const body = doc.body;
     const text = normalizedText(body.textContent || '');
@@ -536,9 +526,40 @@ async function buildEpub(record, blob) {
     toc,
     words,
     cover: record.cover || null,
+    /* Materialise the images of the chapter that is on screen. */
+    async loadImages(root) {
+      const imgs = Array.from(root?.querySelectorAll?.('img[data-epub-src], image[data-epub-src]') || []);
+      if (!imgs.length) return;
+      await Promise.all(imgs.map(async img => {
+        const path = img.getAttribute('data-epub-src');
+        if (!path) return;
+        const key = path.toLowerCase();
+        let url = imageUrls.get(key);
+        if (!url) {
+          const file = findZip(index, path);
+          if (!file) { img.remove(); return; }
+          try {
+            const bytes = await file.async('uint8array');
+            const mime = MIME_BY_EXT[extOf(path)] || 'image/jpeg';
+            url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            imageUrls.set(key, url);
+          } catch { img.remove(); return; }
+        }
+        if (img.tagName.toLowerCase() === 'image') {
+          img.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', url);
+          img.setAttribute('href', url);
+        } else {
+          img.setAttribute('src', url);
+        }
+        img.removeAttribute('data-epub-src');
+      }));
+    },
+    releaseImages() {
+      imageUrls.forEach(url => URL.revokeObjectURL(url));
+      imageUrls.clear();
+    },
     dispose() {
-      objectUrls.forEach(u => URL.revokeObjectURL(u));
-      objectUrls.clear();
+      this.releaseImages();
     },
   };
 }

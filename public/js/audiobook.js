@@ -116,6 +116,126 @@ export class Mp3StreamEncoder {
   }
 }
 
+/* MP3 encoding in a worker. push() returns a promise so the caller can let the
+   next batch render while this one is compressed; keep an eye on `backlog` and
+   await it when it grows, so memory stays bounded. */
+export class Mp3WorkerEncoder {
+  static async create(fmt, bitrate = 128) {
+    const encoder = new Mp3WorkerEncoder(fmt, bitrate);
+    await encoder.ready;
+    return encoder;
+  }
+
+  constructor(fmt, bitrate = 128) {
+    this.channels = Math.max(1, Math.min(2, fmt.channels || 1));
+    this.chunks = [];
+    this.backlog = 0;
+    this._pending = new Map();
+    this._nextId = 1;
+    this._closed = false;
+    this._readyResolve = null;
+    this._readyReject = null;
+    this.ready = new Promise((resolve, reject) => {
+      this._readyResolve = resolve;
+      this._readyReject = reject;
+    });
+    this.ready.catch(() => {});
+
+    const url = new URL('./lame-worker.js', import.meta.url);
+    const version = new URL(import.meta.url).searchParams.get('v');
+    if (version) url.searchParams.set('v', version);
+    this._worker = new Worker(url);
+    this._worker.onmessage = event => this._onMessage(event.data);
+    this._worker.onerror = event => {
+      const err = new Error(event.message || 'The MP3 encoder failed to start.');
+      this._settleReady(err);
+      this._rejectAll(err);
+    };
+    this._worker.postMessage({
+      type: 'init',
+      channels: this.channels,
+      sampleRate: fmt.sampleRate,
+      bitrate,
+      lameUrl: new URL('../vendor/lame/lame.min.js', import.meta.url).href,
+    });
+  }
+
+  _settleReady(err) {
+    const resolve = this._readyResolve;
+    const reject = this._readyReject;
+    this._readyResolve = null;
+    this._readyReject = null;
+    if (err) reject?.(err); else resolve?.();
+  }
+
+  _rejectAll(err) {
+    for (const record of this._pending.values()) record.reject(err);
+    this._pending.clear();
+    this.backlog = 0;
+  }
+
+  _onMessage(msg) {
+    if (!msg) return;
+    if (msg.type === 'ready') { this._settleReady(null); return; }
+    if (msg.type === 'error') {
+      const err = new Error(msg.message || 'MP3 encoding failed.');
+      if (!msg.id) { this._settleReady(err); this._rejectAll(err); return; }
+      const record = this._pending.get(msg.id);
+      if (record) { this._pending.delete(msg.id); this.backlog = Math.max(0, this.backlog - 1); record.reject(err); }
+      return;
+    }
+    if (msg.type === 'chunk' || msg.type === 'done') {
+      const record = this._pending.get(msg.id);
+      if (!record) return;
+      this._pending.delete(msg.id);
+      this.backlog = Math.max(0, this.backlog - 1);
+      for (const part of msg.parts || []) this.chunks.push(new Uint8Array(part));
+      record.resolve();
+    }
+  }
+
+  push(bytes) {
+    if (this._closed) return Promise.resolve();
+    const copy = new Uint8Array(bytes.length);
+    copy.set(bytes);
+    const id = this._nextId++;
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    this._pending.set(id, { resolve, reject, promise });
+    this.backlog++;
+    this._worker.postMessage({ type: 'push', id, buffer: copy.buffer }, [copy.buffer]);
+    return promise;
+  }
+
+  async finish() {
+    await this.ready;
+    while (this._pending.size) {
+      await Promise.allSettled([...this._pending.values()].map(record => record.promise));
+    }
+    const id = this._nextId++;
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    this._pending.set(id, { resolve, reject, promise });
+    this.backlog++;
+    this._worker.postMessage({ type: 'finish', id });
+    await promise;
+    const blob = new Blob(this.chunks, { type: 'audio/mpeg' });
+    this.chunks = [];
+    this.dispose();
+    return blob;
+  }
+
+  dispose() {
+    if (this._closed) return;
+    this._closed = true;
+    this._worker.terminate();
+    this._rejectAll(new Error('The MP3 encoder was closed.'));
+    this._settleReady(new Error('The MP3 encoder was closed.'));
+  }
+}
+
 function joinWav(parts, fmt) {
   const total = parts.reduce((sum, part) => sum + part.length, 0);
   const bytes = new Uint8Array(44 + total);
@@ -227,7 +347,11 @@ export async function createAudiobook(state, {
     const chapterParts = [];
     let chapterSeconds = 0;
     for (const batch of batches) {
-      if (token.cancelled) throw new Error('Audiobook creation cancelled.');
+      if (token.cancelled) {
+        singleEncoder?.dispose?.();
+        chapterEncoder?.dispose?.();
+        throw new Error('Audiobook creation cancelled.');
+      }
       const wav = await readWav(await piperGenerate(batch.text, voice.id, speakerId));
       fmt ||= wav.fmt;
       chapterSeconds += wav.data.length / Math.max(1, fmt.sampleRate * Math.max(1, Math.round(fmt.channels * fmt.bits / 8)));
@@ -235,12 +359,14 @@ export async function createAudiobook(state, {
         singleFmt ||= fmt;
         singlePcmBytes += wav.data.length;
         if (mp3Available) {
-          singleEncoder ||= new Mp3StreamEncoder(fmt);
-          singleEncoder.push(wav.data);
+          singleEncoder ||= await Mp3WorkerEncoder.create(fmt);
+          const pending = singleEncoder.push(wav.data);
+          if (singleEncoder.backlog > 6) await pending;
         } else singleParts.push(wav.data);
       } else if (mp3Available) {
-        chapterEncoder ||= new Mp3StreamEncoder(fmt);
-        chapterEncoder.push(wav.data);
+        chapterEncoder ||= await Mp3WorkerEncoder.create(fmt);
+        const pending = chapterEncoder.push(wav.data);
+        if (chapterEncoder.backlog > 6) await pending;
       } else chapterParts.push(wav.data);
 
       done += batch.sentences;
@@ -258,7 +384,7 @@ export async function createAudiobook(state, {
       const blockAlign = Math.max(1, Math.round(fmt.channels * fmt.bits / 8));
       const file = `${String(ci + 1).padStart(2, '0')} - ${safeName(chapter.title)}.${mp3Available ? 'mp3' : 'wav'}`;
       const chapterBlob = mp3Available
-        ? chapterEncoder.finish()
+        ? await chapterEncoder.finish()
         : joinWav(chapterParts, fmt).blob;
       zip.file(file, chapterBlob);
       entries.push({ title: chapter.title, file, seconds: Math.round(chapterSeconds) });
@@ -275,7 +401,7 @@ export async function createAudiobook(state, {
     const outFmt = singleFmt;
     const blockAlign = Math.max(1, Math.round(outFmt.channels * outFmt.bits / 8));
     const duration = singlePcmBytes / Math.max(1, outFmt.sampleRate * blockAlign);
-    const blob = mp3Available ? singleEncoder.finish() : joinWav(singleParts, outFmt).blob;
+    const blob = mp3Available ? await singleEncoder.finish() : joinWav(singleParts, outFmt).blob;
     const ext = mp3Available ? 'mp3' : 'wav';
     onProgress({ phase: 'done', percent: 100 });
     return {

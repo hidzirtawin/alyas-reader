@@ -666,15 +666,18 @@ function cancelPiperPrefetch() {
   return keys;
 }
 
-/* A stalled worker never rejects on its own. Use a generous limit, and
-   ignore time spent suspended in the background on iOS. */
-function awaitPiperJob(promise, idleLimitMs = 180000) {
+/* A stalled worker never rejects on its own. Generous limits: a long cold
+   start can legitimately take a while, but a single sentence should never
+   hang for three minutes. Time spent suspended in the background on iOS is
+   ignored. */
+function awaitPiperJob(promise, idleLimitMs) {
+  const limit = idleLimitMs || 90000;
   return new Promise((resolve, reject) => {
     let settled = false;
     const timer = setInterval(() => {
       if (settled) return;
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - piperActivityAt > idleLimitMs) {
+      if (Date.now() - piperActivityAt > limit) {
         settled = true;
         clearInterval(timer);
         const err = new Error('The voice engine stopped responding.');
@@ -699,7 +702,12 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
       const { engine } = await getPiper();
       const sp = speaker == null ? (getPrefs().tts.piperSpeaker || 0) : speaker;
       emitPiperProgress({ phase: 'generating', voiceId: voice.id, voiceName: voice.name, percent: 100 });
-      const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0));
+      // Playback jobs are short and must not hang. Audiobook exports use long
+      // batches on purpose, so give them a limit scaled to the text instead of
+      // killing a slow but healthy render.
+      const playback = priority === 0 || priority === 2;
+      const idleLimit = playback ? 90000 : Math.max(180000, String(text).length * 500);
+      const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0), idleLimit);
       return result.file; // WAV Blob
     }, { priority, key });
   } catch (err) {
@@ -747,14 +755,14 @@ export async function warmPiperEngine(voiceId) {
             phase: 'preparing', voiceId: voice.id, voiceName: voice.name,
             detail: 'Loading pronunciation support…', percent: 100,
           });
-          await awaitPiperJob(phonemizeRuntime.loadModule());
+          await awaitPiperJob(phonemizeRuntime.loadModule(), 180000);
         })(),
         (async () => {
           emitPiperProgress({
             phase: 'preparing', voiceId: voice.id, voiceName: voice.name,
             detail: 'Loading voice model…', percent: 100,
           });
-          await awaitPiperJob(onnxRuntime.loadSession(voiceData));
+          await awaitPiperJob(onnxRuntime.loadSession(voiceData), 180000);
         })(),
       ]);
     }, { priority: 3, key: `warm|${voice.id}` });
@@ -870,16 +878,51 @@ if (typeof document !== 'undefined') {
 function decodeAudioBlob(ctx, blob) {
   return blob.arrayBuffer().then(bytes => new Promise((resolve, reject) => {
     let settled = false;
-    const ok = buffer => { if (!settled) { settled = true; resolve(buffer); } };
-    const bad = err => { if (!settled) { settled = true; reject(err); } };
-    try {
-      const maybe = ctx.decodeAudioData(bytes.slice(0), ok, bad);
-      if (maybe?.then) maybe.then(ok, bad);
-    } catch (err) { bad(err); }
+    let triedCopy = false;
+    const done = buffer => { if (!settled) { settled = true; resolve(buffer); } };
+    const fail = () => {
+      if (settled) return;
+      // Safari builds vary: a few need their own copy of the bytes.
+      if (!triedCopy) { triedCopy = true; decode(false); return; }
+      settled = true;
+      reject(new Error('The generated audio could not be decoded.'));
+    };
+    const decode = copy => {
+      let maybe;
+      try { maybe = ctx.decodeAudioData(copy ? bytes.slice(0) : bytes, done, fail); }
+      catch { fail(); return; }
+      if (maybe?.then) maybe.then(done, fail);
+    };
+    decode(false);
   }));
 }
 
 /* ═══════════════════════════════════════════════════════════════════ */
+
+/* Narration buffer tuning.
+   Piper jobs cannot be interrupted once they start, so one oversized job
+   holds every later sentence hostage. Chunks stay short enough that a single
+   synthesis finishes quickly, and look-ahead is counted in chunks (not
+   sentences) so a long paragraph is buffered end to end instead of stalling
+   at every 800-character boundary. */
+const PIPER_CHUNK_CHARS = 420;
+const SYSTEM_CHUNK_CHARS = 240;
+const LOOKAHEAD_CHUNKS = { low: 8, medium: 10, high: 10 };
+const CLIP_CACHE_MAX = 14;
+const CLIP_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const DECODED_MAX_BUFFERS = 3;
+const DECODED_MAX_BYTES = 20 * 1024 * 1024;
+/* A device that reports little memory keeps a shallower buffer. */
+const LEAN = (() => {
+  try {
+    const mem = Number(navigator.deviceMemory) || 0;
+    return mem > 0 && mem <= 4;
+  } catch { return false; }
+})();
+
+function clipBytes(blob) {
+  return blob?.size || 0;
+}
 
 export class SpeechEngine {
   constructor({ onState, onSentence, onEnd, onError } = {}) {
@@ -914,6 +957,8 @@ export class SpeechEngine {
     this._wantPlaying = false;
     this._chunkStartedAt = 0;
     this._audioUrl = null;
+    this._playingKey = null;
+    this._upcomingKeys = null;
     this._cache = new Map();
     this._inFlight = new Map();
     this._decoded = new Map();
@@ -1181,12 +1226,12 @@ export class SpeechEngine {
     const next = voice?.voiceId ? voice : null;
     const same = JSON.stringify(next) === JSON.stringify(this.voice);
     this.voice = next;
-    if (!same) this._cache.clear();
+    if (!same) this._clearCache();
   }
 
   applyVoiceChange() {
     this.voice = null;
-    this._cache.clear();
+    this._clearCache();
     if (this.state === 'playing' || this.state === 'loading') this.restart();
   }
 
@@ -1226,7 +1271,7 @@ export class SpeechEngine {
       return;
     }
 
-    this._chunks = splitLongText(text, this.provider === 'piper' ? 800 : 240);
+    this._chunks = splitLongText(text, this.provider === 'piper' ? PIPER_CHUNK_CHARS : SYSTEM_CHUNK_CHARS);
     const seekFraction = this._seekFraction;
     this._seekFraction = null;
     this._chunkIndex = 0;
@@ -1250,7 +1295,16 @@ export class SpeechEngine {
     if (!this._chunks.length) { this._advanceSentence(); return; }
     const chunk = this._chunks[this._chunkIndex];
     if (this.provider === 'system') this._speakSystemChunk(chunk);
-    else this._speakAudioChunk(chunk);
+    else {
+      this._speakAudioChunk(chunk);
+      // Keep the buffer full while this chunk plays: the rest of the current
+      // sentence first, then as many following sentences as the budget allows.
+      this._prefetch(this.index, this._chunkIndex + 1);
+      this._upcomingKeys = new Set(
+        this._chunkList(this.index, this._chunkIndex + 1, LEAN ? 1 : 2).map(text => this._cacheKey(text)),
+      );
+      this._predecodeAhead(this.index, this._chunkIndex + 1);
+    }
   }
 
   _speakSystemChunk(chunkOverride) {
@@ -1298,7 +1352,7 @@ export class SpeechEngine {
     this._setState('loading');
     let entry;
     try {
-      entry = await this._getAudio(chunk);
+      entry = await this._getAudio(chunk, true);
     } catch (err) {
       if (token !== this._token) return;
       // iOS can drop the first wasm generation after an interruption;
@@ -1306,7 +1360,7 @@ export class SpeechEngine {
       try {
         await new Promise(r => setTimeout(r, 700));
         if (token !== this._token) return;
-        entry = await this._getAudio(chunk);
+        entry = await this._getAudio(chunk, true);
       } catch (err2) {
         if (token !== this._token) return;
         this._skipUnreadable(err2 || err);
@@ -1318,6 +1372,7 @@ export class SpeechEngine {
     if (await this._playAudioBuffer(entry, token)) return;
     if (token !== this._token) return;
 
+    this._playingKey = entry.key || null;
     const prefs = getPrefs().tts;
     const audio = this._audioEl || new Audio();
     const seekFraction = this._chunkSeekFraction;
@@ -1378,10 +1433,7 @@ export class SpeechEngine {
       try {
         const blob = entry.blob || await (await fetch(entry.url)).blob();
         buffer = await decodeAudioBlob(ctx, blob);
-        if (entry.key) {
-          this._decoded.set(entry.key, buffer);
-          this._trimDecoded();
-        }
+        if (entry.key) this._rememberDecoded(entry.key, buffer);
       } catch {
         return false;
       }
@@ -1393,6 +1445,7 @@ export class SpeechEngine {
     const seekFraction = this._chunkSeekFraction;
     this._chunkSeekFraction = null;
     const offset = seekFraction == null ? 0 : buffer.duration * seekFraction;
+    this._playingKey = entry.key || null;
     this._audio = null;
     this._stalledAt = 0;
     this._chunkStartedAt = 0;
@@ -1505,11 +1558,11 @@ export class SpeechEngine {
     if (this.index + 1 >= this.sentences.length) {
       this._token++;
       this._completed = true;
-      // Keep the intent alive across the chapter hand-off; the reader stops
-      // the engine explicitly when the book itself is finished.
-      this._stopKeepAlive();
+      // Keep the audio session and wake lock alive across the chapter
+      // hand-off that the reader performs from onEnd(). Releasing them here
+      // let iOS drop the session between chapters, so the next chapter never
+      // started on its own.
       this._setState('idle');
-      this._releaseWakeLock();
       this.onEnd();
       return;
     }
@@ -1565,7 +1618,7 @@ export class SpeechEngine {
     console.warn('Narration problem, retrying', err);
     if (this._errorStreak % 2 === 0) resetPiperEngine();
     const attempt = this._errorStreak;
-    const delay = Math.min(10000, 700 * attempt);
+    const delay = Math.min(4000, 600 * attempt);
     clearTimeout(this._retryTimer);
     this._retryTimer = setTimeout(() => {
       this._retryTimer = null;
@@ -1599,6 +1652,8 @@ export class SpeechEngine {
     this._resumeTimer = null;
     this._pendingAdvance = null;
     this._chunkStartedAt = 0;
+    this._playingKey = null;
+    this._upcomingKeys = null;
     this._stopWebAudio(true);
     this._stalledAt = 0;
     try { speechSynthesis.cancel(); } catch {}
@@ -1617,21 +1672,51 @@ export class SpeechEngine {
     return `${tts.provider}|${voice}|${tts.rate}|${text}`;
   }
 
-  /* Generate upcoming text without changing the current sentence. */
+  /* Generate upcoming text without changing the current sentence.
+     The budget is counted in chunks, and every chunk of a long sentence is
+     queued — not just its first 800 characters. */
   _lookahead() {
     const voice = piperVoiceById(getPrefs().tts.piperVoice);
-    return voice?.quality === 'low' ? 5 : 3;
+    const size = LOOKAHEAD_CHUNKS[voice?.quality] || LOOKAHEAD_CHUNKS.medium;
+    return LEAN ? Math.max(3, Math.round(size * 0.6)) : size;
+  }
+
+  _chunkText(text) {
+    return splitLongText(text, PIPER_CHUNK_CHARS);
+  }
+
+  /* The next chunks to speak, starting at sentence `index`, chunk `fromChunk`. */
+  _chunkList(index, fromChunk = 0, budget = this._lookahead()) {
+    const out = [];
+    for (let i = index; i < this.sentences.length && out.length < budget; i++) {
+      const text = cleanForSpeech(this.sentences[i]?.text || '');
+      if (!text) continue;
+      const chunks = this._chunkText(text);
+      for (let c = i === index ? fromChunk : 0; c < chunks.length && out.length < budget; c++) {
+        out.push(chunks[c]);
+      }
+    }
+    return out;
   }
 
   prefetchTexts(texts = []) {
     if (this.provider !== 'piper') return;
-    for (const text of texts.slice(0, this._lookahead())) {
+    // Called when a book opens or the next chapter is near: enough to start
+    // instantly, without spending a phone's battery on a whole chapter that
+    // may never be heard. Playback fills the rest of the buffer as it goes.
+    let budget = Math.min(4, this._lookahead());
+    for (const text of texts) {
+      if (budget <= 0) break;
       const clean = cleanForSpeech(text);
       if (!clean) continue;
-      const chunk = splitLongText(clean, 800)[0];
-      const key = this._cacheKey(chunk);
-      if (this._cache.has(key) || this._inFlight.has(key)) continue;
-      this._getAudio(chunk, false).catch(() => {});
+      for (const chunk of this._chunkText(clean)) {
+        if (budget <= 0) break;
+        const key = this._cacheKey(chunk);
+        if (this._cache.has(key)) continue;
+        if (this._inFlight.has(key)) { budget--; continue; }
+        this._getAudio(chunk, false).catch(() => {});
+        budget--;
+      }
     }
   }
 
@@ -1641,7 +1726,6 @@ export class SpeechEngine {
     const hit = this._cache.get(key);
     if (hit) {
       hit.at = Date.now();
-      this._prepareDecoded(hit);
       return hit;
     }
     if (this._inFlight.has(key)) {
@@ -1660,7 +1744,7 @@ export class SpeechEngine {
         const entry = { url: URL.createObjectURL(stored), blob: stored, key, at: Date.now() };
         this._cache.set(key, entry);
         this._trimCache();
-        this._prepareDecoded(entry);
+        if (this._upcomingKeys?.has(key)) this._prepareDecoded(entry);
         return entry;
       }
       const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key });
@@ -1668,7 +1752,7 @@ export class SpeechEngine {
       const entry = { url: URL.createObjectURL(blob), blob, key, at: Date.now() };
       this._cache.set(key, entry);
       this._trimCache();
-      this._prepareDecoded(entry);
+      if (this._upcomingKeys?.has(key)) this._prepareDecoded(entry);
       return entry;
     })().finally(() => this._inFlight.delete(key));
 
@@ -1684,10 +1768,7 @@ export class SpeechEngine {
     if (!ctx) return null;
     entry.bufferPromise = decodeAudioBlob(ctx, entry.blob)
       .then(buffer => {
-        this._decoded.set(entry.key, buffer);
-        this._trimDecoded();
-        // The decoded map is the cache; do not keep a second buffer alive
-        // through every cached entry.
+        this._rememberDecoded(entry.key, buffer);
         entry.bufferPromise = null;
         return buffer;
       })
@@ -1698,28 +1779,54 @@ export class SpeechEngine {
     return entry.bufferPromise;
   }
 
+  /* Decoded audio is float32 and much larger than the WAV it came from, so the
+     map is bounded by bytes as well as by count. */
+  _rememberDecoded(key, buffer) {
+    if (!key || !buffer) return;
+    this._decoded.delete(key);
+    this._decoded.set(key, buffer);
+    this._trimDecoded();
+  }
+
   _trimDecoded() {
-    while (this._decoded.size > 5) {
+    const maxBuffers = LEAN ? 2 : DECODED_MAX_BUFFERS;
+    const maxBytes = LEAN ? DECODED_MAX_BYTES / 2 : DECODED_MAX_BYTES;
+    let bytes = 0;
+    for (const value of this._decoded.values()) bytes += (value.length || 0) * 4;
+    while (this._decoded.size > maxBuffers || (bytes > maxBytes && this._decoded.size > 1)) {
       const oldest = this._decoded.keys().next().value;
+      const dropped = this._decoded.get(oldest);
       this._decoded.delete(oldest);
+      bytes -= (dropped?.length || 0) * 4;
     }
   }
 
-  _prefetch(sentenceIndex) {
+  _prefetch(sentenceIndex, fromChunk = 0) {
     if (this.provider !== 'piper') return;
-    // Generate several sentences ahead so playback does not wait between
-    // sentences. Fast voices get a deeper buffer. These jobs yield to the
-    // sentence being spoken.
-    const lookahead = this._lookahead();
-    for (let d = 1; d <= lookahead; d++) {
-      const next = this.sentences[sentenceIndex + d];
-      if (!next) break;
-      const text = cleanForSpeech(next.text);
-      if (!text) continue;
-      const chunk = splitLongText(text, 800)[0];
+    // Fill the buffer from the current position forward. Jobs yield to the
+    // chunk being spoken, and cached clips are skipped without spending budget.
+    const budget = this._lookahead();
+    let pending = 0;
+    for (const chunk of this._chunkList(sentenceIndex, fromChunk, budget * 3)) {
+      if (pending >= budget) break;
       const key = this._cacheKey(chunk);
-      if (this._cache.has(key) || this._inFlight.has(key)) continue;
+      if (this._cache.has(key)) continue;
+      if (this._inFlight.has(key)) { pending++; continue; }
       this._getAudio(chunk, false).catch(() => {});
+      pending++;
+    }
+  }
+
+  /* Decode only the clip that is about to play, so a deep look-ahead does not
+     pin tens of megabytes of float audio in memory. */
+  _predecodeAhead(sentenceIndex, fromChunk = 0) {
+    const wanted = LEAN ? 1 : 2;
+    let done = 0;
+    for (const chunk of this._chunkList(sentenceIndex, fromChunk, wanted)) {
+      const entry = this._cache.get(this._cacheKey(chunk));
+      if (!entry?.blob) continue;
+      this._prepareDecoded(entry);
+      if (++done >= wanted) break;
     }
   }
 
@@ -1728,13 +1835,20 @@ export class SpeechEngine {
   }
 
   _trimCache() {
-    if (this._cache.size <= 12) return;
-    const entries = [...this._cache.entries()].sort((a, b) => a[1].at - b[1].at);
-    while (this._cache.size > 8 && entries.length) {
+    const maxBytes = LEAN ? CLIP_CACHE_MAX_BYTES / 2 : CLIP_CACHE_MAX_BYTES;
+    let bytes = 0;
+    for (const entry of this._cache.values()) bytes += clipBytes(entry.blob);
+    if (this._cache.size <= CLIP_CACHE_MAX && bytes <= maxBytes) return;
+    const entries = [...this._cache.entries()].sort((a, b) => (a[1].at || 0) - (b[1].at || 0));
+    const keep = Math.floor(CLIP_CACHE_MAX * 0.7);
+    while ((this._cache.size > keep || bytes > maxBytes * 0.7) && entries.length) {
       const [key, entry] = entries.shift();
+      // Never drop the clip that is playing right now.
+      if (key === this._playingKey || !this._cache.has(key)) continue;
       this._cache.delete(key);
       this._decoded.delete(key);
-      if (entry.url !== this._audioUrl) URL.revokeObjectURL(entry.url);
+      URL.revokeObjectURL(entry.url);
+      bytes -= clipBytes(entry.blob);
     }
   }
 
@@ -1743,6 +1857,8 @@ export class SpeechEngine {
     this._cache.clear();
     this._inFlight.clear();
     this._decoded.clear();
+    this._playingKey = null;
+    this._audioUrl = null;
   }
 
   /* ── wake lock ───────────────────────────────────────────────── */

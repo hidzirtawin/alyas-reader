@@ -611,6 +611,10 @@ async function openReflowBook(state) {
     autoplayTTS: false,
   });
 
+  // Build the seek timeline in the background so pressing Listen never has to
+  // parse the whole book in one blocking pass.
+  ensureReflowTimeline(state).catch(() => {});
+
   if (state.target.autoplay) setTimeout(() => { if (S === state) startTTS(state, { autoplay: true }); }, 380);
 }
 
@@ -643,6 +647,7 @@ function ensureContinuousSection(state, index) {
   const after = Array.from(container.children).find(el => Number(el.dataset.chapterIndex) > index);
   if (after) container.insertBefore(section, after);
   else container.appendChild(section);
+  state.book.loadImages?.(section).catch?.(() => {});
   return section;
 }
 
@@ -773,9 +778,11 @@ function renderChapter(state, index, opts = {}) {
   state.renderToken++;
   const token = state.renderToken;
 
+  state.book.releaseImages?.();
   refs.stage.innerHTML = chapterMarkup(state, chapter, index);
   state.article = refs.stage.querySelector('.reading');
   if (state.article) state.article.lang = baseLanguage(state.book?.language || 'en') || 'en';
+  state.book.loadImages?.(state.article).catch?.(() => {});
   refs.readerChapterTitle.textContent = chapter.label || `Chapter ${index + 1}`;
   hideSelection(state);
 
@@ -953,33 +960,47 @@ function sentenceRecordsFromMap(map, chapterIndex, { includeRanges = true } = {}
   return out;
 }
 
-function buildReflowTimeline(state) {
+function chapterTimelineRecords(chapter) {
+  const holder = document.createElement('div');
+  holder.className = 'reading';
+  holder.innerHTML = chapter?.html || '';
+  const map = buildTextMap(holder);
+  return sentenceRecordsFromMap(map, 0, { includeRanges: false });
+}
+
+/* The seek timeline needs every chapter. Building it in one go on the tap that
+   starts narration froze the reader for seconds on large books, so chapters are
+   processed in small batches that yield to the event loop. It is started when
+   the book opens, which usually finishes it before anyone presses Listen. */
+async function ensureReflowTimeline(state) {
+  if (!state.book) return null;
   if (state.bookTimeline?.book === state.book) return state.bookTimeline;
-  const entries = [];
-  const byChapter = state.book.chapters.map(() => []);
-  for (let chapterIndex = 0; chapterIndex < state.book.chapters.length; chapterIndex++) {
-    const chapter = state.book.chapters[chapterIndex];
-    const holder = document.createElement('div');
-    holder.className = 'reading';
-    holder.innerHTML = chapter.html || '';
-    const map = buildTextMap(holder);
-    const records = sentenceRecordsFromMap(map, chapterIndex, { includeRanges: false });
-    for (const record of records) {
-      const weights = record.wordRanges.map(word => word.weight);
-      const entry = {
-        chapterIndex,
-        sentenceIndex: record.meta.localIndex,
-        wordCount: weights.length,
-        weight: weights.length * 5,
-      };
-      byChapter[chapterIndex].push(entries.length);
-      entries.push(entry);
+  if (state.timelineBuild) return state.timelineBuild;
+  const book = state.book;
+  const pending = (async () => {
+    const chapters = book.chapters || [];
+    const entries = [];
+    const byChapter = chapters.map(() => []);
+    for (let chapterIndex = 0; chapterIndex < chapters.length; chapterIndex++) {
+      if (state.destroyed || state.book !== book) return null;
+      for (const record of chapterTimelineRecords(chapters[chapterIndex])) {
+        const wordCount = record.wordRanges.length;
+        byChapter[chapterIndex].push(entries.length);
+        entries.push({ chapterIndex, sentenceIndex: record.meta.localIndex, wordCount, weight: wordCount * 5 });
+      }
+      if ((chapterIndex & 15) === 15) await new Promise(resolve => setTimeout(resolve, 0));
     }
-  }
-  const prefix = [0];
-  for (const entry of entries) prefix.push(prefix[prefix.length - 1] + entry.weight);
-  state.bookTimeline = { book: state.book, entries, byChapter, prefix, totalWeight: prefix[prefix.length - 1] || 0 };
-  return state.bookTimeline;
+    if (state.destroyed || state.book !== book) return null;
+    const prefix = [0];
+    for (const entry of entries) prefix.push(prefix[prefix.length - 1] + entry.weight);
+    state.bookTimeline = { book, entries, byChapter, prefix, totalWeight: prefix[prefix.length - 1] || 0 };
+    return state.bookTimeline;
+  })().catch(err => {
+    console.warn('Could not build the reading timeline', err);
+    return null;
+  }).finally(() => { state.timelineBuild = null; });
+  state.timelineBuild = pending;
+  return pending;
 }
 
 async function ensurePdfTimeline(state) {
@@ -1019,7 +1040,7 @@ function buildChapterSentences(state) {
   if (!article) return [];
   const map = buildTextMap(article);
   const out = sentenceRecordsFromMap(map, state.chapterIndex);
-  const globalEntries = buildReflowTimeline(state).byChapter[state.chapterIndex] || [];
+  const globalEntries = state.bookTimeline?.byChapter?.[state.chapterIndex] || [];
   out.forEach((sentence, index) => { sentence.meta.timelineIndex = globalEntries[index]; });
   state.sentences = out;
   return out;
@@ -1675,7 +1696,7 @@ async function startTTS(state, { autoplay = true, start = null, startFraction = 
       startFraction: point?.fraction ?? startFraction,
     });
   }
-  buildReflowTimeline(state);
+  await ensureReflowTimeline(state);
   const sentences = buildChapterSentences(state);
   if (!sentences.length) return false;
   let index = start;
@@ -1918,7 +1939,7 @@ function updateTTSState(state, st) {
     state.resumePending = false;
     hideResumeBanner();
     if (state.resumeBannerTimer) { clearTimeout(state.resumeBannerTimer); state.resumeBannerTimer = null; }
-  } else if (st === 'idle' && state.engine?._wantPlaying && state.engine?.sentences?.length) {
+  } else if (st === 'idle' && state.engine?._wantPlaying && state.engine?.sentences?.length && !state.ttsAdvancing) {
     if (!state.resumeBannerTimer) {
       state.resumeBannerTimer = setTimeout(() => {
         state.resumeBannerTimer = null;
@@ -2006,11 +2027,23 @@ function onTTSEnd(state) {
 }
 
 async function advanceReflowTTS(state) {
-  for (let i = state.chapterIndex + 1; i < state.book.chapters.length; i++) {
-    if (!chapterHasBody(state.book.chapters[i])) continue;
-    renderChapter(state, i, { ratio: 0, keepDock: true });
-    const started = await startTTS(state, { autoplay: true });
-    if (started) return;
+  // The audio session stays warm through this hand-off; hide the "resume"
+  // banner while we are already moving to the next chapter.
+  state.ttsAdvancing = true;
+  try {
+    for (let i = state.chapterIndex + 1; i < state.book.chapters.length; i++) {
+      if (!chapterHasBody(state.book.chapters[i])) continue;
+      try {
+        renderChapter(state, i, { ratio: 0, keepDock: true });
+        const started = await startTTS(state, { autoplay: true });
+        if (started) return;
+      } catch (err) {
+        // One unreadable chapter must not end the book: keep looking ahead.
+        console.warn('Could not continue narration into chapter', i, err);
+      }
+    }
+  } finally {
+    state.ttsAdvancing = false;
   }
   state.engine?.stop();
   if ('mediaSession' in navigator) {
@@ -2148,6 +2181,7 @@ async function seekReaderTimeline(state, seconds) {
   state.engine?.cancelPrefetch?.();
   let timeline = state.mode === 'pdf' ? state.pdfTimeline : state.bookTimeline;
   if (!timeline && state.mode === 'pdf') timeline = await ensurePdfTimeline(state);
+  if (!timeline && state.mode === 'reflow') timeline = await ensureReflowTimeline(state);
   if (!timeline?.entries?.length || !timeline.totalWeight) return false;
   const rate = clamp(Number(getPrefs().tts.rate) || 1, 0.5, 2);
   const totalSeconds = timeline.totalWeight * 60 / (160 * 5 * rate);
@@ -2189,7 +2223,9 @@ function updateTTSTimeline(state) {
     state.lastSessionSave = Date.now();
     rememberReadingSession(state);
   }
-  if (state?.mode === 'reflow' && state.book && !state.bookTimeline) buildReflowTimeline(state);
+  if (state?.mode === 'reflow' && state.book && !state.bookTimeline) {
+    ensureReflowTimeline(state).then(() => updateTTSTimeline(state)).catch(() => {});
+  }
   const progress = readerTimelineProgress(state);
   if (!progress || !Number.isFinite(progress.duration) || progress.duration <= 0) {
     refs.ttsSeek.disabled = true;
@@ -2915,6 +2951,9 @@ function openAudiobookDialog(state) {
   if (!whole.length) { toast('No readable text was found for an audiobook.', 'err'); return; }
   let audioVoiceId = allVoices.some(v => v.id === tts.piperVoice) ? tts.piperVoice : (allVoices[0]?.id || 'en_US-amy-low');
   let audioSpeaker = Number(tts.piperSpeaker) || 0;
+  // Load the runtime and voice while the user picks a scope, so the export
+  // does not pay the whole cold start after "Create".
+  warmPiperEngine(audioVoiceId).catch(() => {});
 
   const body = document.createElement('div');
   const chapterTitle = state.mode === 'pdf' ? `Page ${state.page || 1}` : (single[0]?.title || 'This chapter');
@@ -2997,6 +3036,7 @@ function openAudiobookDialog(state) {
   voiceSelect.addEventListener('change', () => {
     audioVoiceId = voiceSelect.value;
     audioSpeaker = 0;
+    warmPiperEngine(audioVoiceId).catch(() => {});
     renderSpeakers();
     voiceNote();
   });

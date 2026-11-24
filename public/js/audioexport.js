@@ -6,7 +6,7 @@
 import { db } from './db.js';
 import { getPrefs } from './prefs.js';
 import { buildReflowable } from './renderers.js';
-import { prepareAudiobook, renderSentenceWav, Mp3StreamEncoder, safeName, createAudiobook } from './audiobook.js';
+import { prepareAudiobook, renderSentenceWav, Mp3WorkerEncoder, safeName, createAudiobook } from './audiobook.js';
 import { piperVoiceById, piperSpeakerName, onPiperProgress, piperProgressLabel } from './tts.js';
 import { modal, confirmDialog, toast } from './ui.js';
 import {
@@ -219,6 +219,7 @@ async function runJob(job, chapters, { onProgress = () => {}, token = { cancelle
       let chapterDone = 0;
       for (const chunk of batches) {
         if (token.cancelled) {
+          encoder?.dispose?.();
           const err = new Error('Audio export cancelled.');
           err.cancelled = true;
           throw err;
@@ -232,13 +233,15 @@ async function runJob(job, chapters, { onProgress = () => {}, token = { cancelle
           elapsed: duration + chapterSeconds,
         });
         if (token.cancelled) {
+          encoder?.dispose?.();
           const err = new Error('Audio export cancelled.');
           err.cancelled = true;
           throw err;
         }
         const wav = await renderSentenceWav(chunk.text, job.voiceId, job.speaker);
-        encoder ||= new Mp3StreamEncoder(wav.fmt, job.bitrate);
-        encoder.push(wav.data);
+        encoder ||= await Mp3WorkerEncoder.create(wav.fmt, job.bitrate);
+        const pendingEncode = encoder.push(wav.data);
+        if (encoder.backlog > 6) await pendingEncode;
         chapterSeconds += wav.seconds;
         chapterDone += chunk.count;
         const completed = done + chapterDone;
@@ -254,7 +257,7 @@ async function runJob(job, chapters, { onProgress = () => {}, token = { cancelle
       }
 
       if (!encoder) throw new Error('A chapter contained no encodable audio.');
-      const chapterMp3 = encoder.finish();
+      const chapterMp3 = await encoder.finish();
       const existingFile = await finalHandle.getFile();
       const offset = existingFile.size;
       job.pendingAppend = { chapterIndex: ci, offset };

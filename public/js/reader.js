@@ -2141,7 +2141,7 @@ function updateReaderVoiceChip(state) {
       label = `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
     }
   }
-  refs.readerVoiceChip.innerHTML = `${icon('volume')}<span>${esc(label)}</span>`;
+  refs.readerVoiceChip.innerHTML = `${icon(tts.enabled ? 'volume' : 'mute')}<span>${esc(label)}</span>`;
   refs.readerVoiceChip.title = `Voice: ${label} · Click to change`;
 }
 
@@ -2573,6 +2573,24 @@ function closeTypePanel() {
   if (refs) refs.typePanel.hidden = true;
 }
 
+function themeChips(prefs) {
+  return `<div class="tp-themes">${THEMES.map(t => `
+    <button class="tp-theme${prefs.theme === t.id ? ' is-active' : ''}" data-tp-theme="${t.id}"
+      aria-pressed="${prefs.theme === t.id}" title="${esc(t.name)} theme">
+      <span class="sw ${t.sw}" aria-hidden="true"></span>
+      <span>${esc(t.name)}</span>
+      <span class="tp-check" aria-hidden="true">${icon('check')}</span>
+    </button>`).join('')}</div>`;
+}
+
+function voiceRow() {
+  return `<button class="tp-row" data-tp-voice>
+    <span class="tp-row-ico" aria-hidden="true">${icon('headphones')}</span>
+    <span class="tp-row-text"><strong>Voice settings</strong><em>${esc(describeVoice())}</em></span>
+    <span class="tp-row-go" aria-hidden="true">${icon('chevron-right')}</span>
+  </button>`;
+}
+
 function buildTypePanel(state) {
   const prefs = getPrefs();
   const r = prefs.reader;
@@ -2580,15 +2598,15 @@ function buildTypePanel(state) {
     refs.typePanelBody.innerHTML = `
       <div class="tp-section">
         <div class="tp-label">Theme</div>
-        <div class="tp-themes">${THEMES.map(t => `<button class="tp-theme${prefs.theme === t.id ? ' is-active' : ''}" data-tp-theme="${t.id}"><span class="sw ${t.sw}"></span>${t.name}</button>`).join('')}</div>
+        ${themeChips(prefs)}
       </div>
       <div class="tp-section">
         <div class="tp-label">PDF pages</div>
         <p class="hint" style="line-height:1.6">PDFs keep their original layout. Use the zoom controls at the bottom right to make pages larger or smaller.</p>
       </div>
       <div class="tp-section">
-        <div class="tp-inline"><span>Narration</span><span class="dim">${getPrefs().tts.enabled ? 'On' : 'Silent'}</span></div>
-        <button class="btn btn-sm btn-block" style="margin-top:10px" data-tp-voice>${icon('headphones')} Voice settings</button>
+        <div class="tp-label">Narration</div>
+        ${voiceRow()}
       </div>`;
     return;
   }
@@ -2597,12 +2615,16 @@ function buildTypePanel(state) {
     refs.typePanelBody.innerHTML = `
       <div class="tp-section">
         <div class="tp-label">Theme</div>
-        <div class="tp-themes">${THEMES.map(t => `<button class="tp-theme${prefs.theme === t.id ? ' is-active' : ''}" data-tp-theme="${t.id}"><span class="sw ${t.sw}"></span>${t.name}</button>`).join('')}</div>
+        ${themeChips(prefs)}
       </div>
       <div class="tp-section">
         <div class="tp-label">Comic</div>
         <div class="tp-inline"><span>Pages</span><span class="dim">${state.numPages || 0}</span></div>
-        <button class="btn btn-sm btn-block" style="margin-top:10px" data-tp-pages>${icon('list')} Page grid</button>
+        <button class="tp-row" style="margin-top:9px" data-tp-pages>
+          <span class="tp-row-ico" aria-hidden="true">${icon('list')}</span>
+          <span class="tp-row-text"><strong>Page grid</strong><em>Jump to any page</em></span>
+          <span class="tp-row-go" aria-hidden="true">${icon('chevron-right')}</span>
+        </button>
         <p class="hint" style="margin-top:10px;line-height:1.6">Pages fit the screen. Use the +/− controls or double-click to zoom, then drag or scroll the page. Swipe or use ← → to turn pages.</p>
       </div>
       <div class="tp-section">
@@ -2615,9 +2637,7 @@ function buildTypePanel(state) {
   refs.typePanelBody.innerHTML = `
     <div class="tp-section">
       <div class="tp-label">Theme</div>
-      <div class="tp-themes">
-        ${THEMES.map(t => `<button class="tp-theme${prefs.theme === t.id ? ' is-active' : ''}" data-tp-theme="${t.id}"><span class="sw ${t.sw}"></span>${t.name}</button>`).join('')}
-      </div>
+      ${themeChips(prefs)}
     </div>
     <div class="tp-section">
       <div class="tp-label">Typeface</div>
@@ -2652,7 +2672,11 @@ function buildTypePanel(state) {
     <div class="tp-section">
       <div class="tp-label">Word spacing <output id="tpWordOut">${(r.wordSpacing || 0).toFixed(2)}em</output></div>
       <input class="range" data-rs="wordSpacing" type="range" min="0" max="0.5" step="0.01" value="${r.wordSpacing || 0}" aria-label="Word spacing">
-      <button class="btn btn-sm btn-block" style="margin-top:10px" data-tp-dyslexia>${icon('type')} Dyslexia-friendly setup</button>
+      <button class="tp-row" style="margin-top:10px" data-tp-dyslexia>
+        <span class="tp-row-ico" aria-hidden="true">${icon('type')}</span>
+        <span class="tp-row-text"><strong>Dyslexia-friendly setup</strong><em>Clear type, roomy lines, wide spacing</em></span>
+        <span class="tp-row-go" aria-hidden="true">${icon('chevron-right')}</span>
+      </button>
     </div>
     <div class="tp-section">
       <label class="tp-inline"><span>Justify text</span><span class="switch"><input type="checkbox" data-rt="justify" ${r.justify ? 'checked' : ''}><span class="track"></span></span></label>
@@ -2660,10 +2684,10 @@ function buildTypePanel(state) {
       <label class="tp-inline" style="margin-top:9px"><span>Continuous chapters</span><span class="switch"><input type="checkbox" data-rt="continuous" ${r.continuous ? 'checked' : ''}><span class="track"></span></span></label>
     </div>
     <div class="tp-section">
-      <div class="tp-inline"><span>Narration</span><span class="dim">${prefs.tts.enabled ? 'On' : 'Silent'}</span></div>
-      <button class="btn btn-sm btn-block" style="margin-top:10px" data-tp-voice>${icon('headphones')} Voice settings</button>
+      <div class="tp-label">Narration</div>
+      ${voiceRow()}
     </div>
-    <button class="btn btn-sm tp-reset" data-tp-reset>${icon('refresh')} Reset appearance</button>`;
+    <button class="tp-reset" data-tp-reset>${icon('reset')} Reset appearance</button>`;
 }
 
 function handleTypeClick(state, e) {

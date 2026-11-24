@@ -56,8 +56,9 @@ export function renderSettings(app) {
               <div class="theme-options">
                 ${THEMES.map(t => `
                   <button class="theme-card${prefs.theme === t.id ? ' is-active' : ''}" data-set-theme="${t.id}" aria-pressed="${prefs.theme === t.id}">
-                    <span class="swatch ${t.sw}">Aa</span>
+                    <span class="swatch ${t.sw}"></span>
                     <span>${t.name}</span>
+                    <span class="tp-check" aria-hidden="true">${icon('check')}</span>
                   </button>`).join('')}
               </div>
             </div>
@@ -178,7 +179,7 @@ export function renderSettings(app) {
               <span class="track"></span><span class="switch-label">Hyphenate long lines</span>
             </label>
             <div class="divider"></div>
-            <button class="btn btn-sm" id="resetReader">${icon('refresh')} Reset reading appearance</button>
+            <button class="btn btn-sm" id="resetReader">${icon('reset')} Reset reading appearance</button>
           </div>
         </section>
 
@@ -635,7 +636,7 @@ export async function openVoiceModal({ onSaved } = {}) {
   const body = document.createElement('div');
   body.innerHTML = `
     <div class="provider-tabs" role="tablist" aria-label="Narration mode">
-      <button class="provider-tab" data-tab="silent" role="tab">${icon('eye-off')} Silent</button>
+      <button class="provider-tab" data-tab="silent" role="tab">${icon('mute')} Silent</button>
       <button class="provider-tab" data-tab="piper" role="tab">${icon('waveform')} Fast Piper <span class="tag">Free</span></button>
     </div>
     <div id="voiceTabBody"></div>

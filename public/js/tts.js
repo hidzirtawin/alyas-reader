@@ -546,10 +546,30 @@ class PiperVoiceProvider {
 let piperPromise = null;
 let piperEngine = null;
 
+let piperRunToken = 0;
+let piperCurrentJob = null;
+let piperSessionVoice = '';
+
 function resetPiperEngine() {
+  // A hung worker may never settle its generation promise. Invalidate the
+  // run loop, reject the running and queued jobs, and let the next request
+  // start a fresh worker instead of sitting behind the dead one forever.
+  piperRunToken++;
+  piperRunning = false;
+  piperSessionVoice = '';
+  const current = piperCurrentJob;
+  piperCurrentJob = null;
   try { piperEngine?.destroy?.(); } catch {}
   piperEngine = null;
   piperPromise = null;
+  const err = new Error('The voice engine was restarted.');
+  err.code = 'reset';
+  for (const job of piperJobs.splice(0)) {
+    try { job.reject(err); } catch {}
+  }
+  if (current) {
+    try { current.reject(err); } catch {}
+  }
 }
 
 async function getPiper() {
@@ -634,18 +654,23 @@ function enqueuePiper(task, { priority = 1, key = null } = {}) {
 async function runPiperJobs() {
   if (piperRunning) return;
   piperRunning = true;
+  const runToken = piperRunToken;
   try {
     while (piperJobs.length) {
+      if (runToken !== piperRunToken) return;
       sortPiperJobs();
       const job = piperJobs.shift();
+      piperCurrentJob = job;
       try {
         job.resolve(await job.task());
       } catch (err) {
         job.reject(err);
+      } finally {
+        if (piperCurrentJob === job) piperCurrentJob = null;
       }
     }
   } finally {
-    piperRunning = false;
+    if (runToken === piperRunToken) piperRunning = false;
   }
 }
 
@@ -709,10 +734,15 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
       emitPiperProgress({ phase: 'generating', voiceId: voice.id, voiceName: voice.name, percent: 100 });
       // Playback jobs are short and must not hang. Audiobook exports use long
       // batches on purpose, so give them a limit scaled to the text instead of
-      // killing a slow but healthy render.
+      // killing a slow but healthy render. The first chunk for a voice also
+      // includes loading its ONNX session, which is much slower on a phone.
       const playback = priority === 0 || priority === 2;
-      const idleLimit = playback ? 90000 : Math.max(180000, String(text).length * 500);
+      const cold = piperSessionVoice !== voice.id;
+      const idleLimit = playback
+        ? (cold ? 240000 : voice.quality === 'low' ? 90000 : 150000)
+        : Math.max(180000, String(text).length * 500);
       const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0), idleLimit);
+      piperSessionVoice = voice.id;
       return result.file; // WAV Blob
     }, { priority, key });
   } catch (err) {
@@ -905,11 +935,15 @@ function decodeAudioBlob(ctx, blob) {
    sentences) so a long paragraph is buffered end to end instead of stalling
    at every 800-character boundary. */
 const PIPER_CHUNK_CHARS = 420;
+/* Medium and high models synthesize more slowly; shorter chunks keep each
+   job quick and let playback start while the rest is generated. */
+const PIPER_CHUNK_CHARS_MEDIUM = 280;
+const PIPER_CHUNK_CHARS_HIGH = 240;
 const SYSTEM_CHUNK_CHARS = 240;
 /* About 30–45 seconds of speech ahead. More than that only burns battery and
    memory; the reference reader keeps a similarly small window and refills it
-   as playback advances. */
-const LOOKAHEAD_CHUNKS = { low: 6, medium: 6, high: 5 };
+   as playback advances. Slower voices keep more, shorter chunks queued. */
+const LOOKAHEAD_CHUNKS = { low: 6, medium: 10, high: 12 };
 const CLIP_CACHE_MAX = 14;
 const CLIP_CACHE_MAX_BYTES = 48 * 1024 * 1024;
 /* Phones and very small machines keep a shallower buffer. Safari does not
@@ -933,6 +967,15 @@ const LEAN = constrainedDevice;
 
 function clipBytes(blob) {
   return blob?.size || 0;
+}
+
+function isAutoplayBlocked(err) {
+  return err?.name === 'NotAllowedError'
+    || /not allowed|autoplay|user gesture|user agent/i.test(String(err?.message || ''));
+}
+
+function notifyNarrationBlocked() {
+  try { window.dispatchEvent(new CustomEvent('lumen:narration-blocked')); } catch {}
 }
 
 export class SpeechEngine {
@@ -1006,7 +1049,14 @@ export class SpeechEngine {
           this._playingUrl = null;
           this._advanceChunk();
         } else if (this._audio.paused) {
-          this._audio.play().catch(() => {});
+          this._audio.play().catch(err => {
+            if (this.state !== 'playing') return;
+            if (isAutoplayBlocked(err)) {
+              this._setState('paused');
+              this._wantPlaying = true;
+              notifyNarrationBlocked();
+            }
+          });
         }
       } else if (this.state === 'playing' && !this._audio) {
         // Playback state without a source: audio was interrupted before it
@@ -1020,10 +1070,19 @@ export class SpeechEngine {
       } else if (this.state === 'loading') {
         this._requestWakeLock();
         // A worker that never answers would otherwise sit in "Preparing"
-        // forever on a locked phone.
+        // forever on a locked phone. Model downloads and session loads get a
+        // generous window; actual synthesis gets a shorter one.
+        const activeId = this.voice?.voiceId || getPrefs().tts.piperVoice;
+        const quality = piperVoiceById(activeId)?.quality;
+        const loadingAssets = ['downloading', 'checking', 'preparing'].includes(piperProgress.phase);
+        const limit = loadingAssets ? 300000 : (quality === 'low' ? 90000 : 180000);
         if (this.provider === 'piper' && this._chunkStartedAt
           && document.visibilityState === 'visible'
-          && Date.now() - this._chunkStartedAt > 180000) {
+          && Date.now() - this._chunkStartedAt > limit) {
+          console.warn('Voice generation stalled', {
+            voice: activeId, quality, phase: piperProgress.phase,
+            waitingMs: Date.now() - this._chunkStartedAt,
+          });
           this._chunkStartedAt = 0;
           resetPiperEngine();
           this._skipUnreadable(new Error('Voice generation stalled.'));
@@ -1074,11 +1133,22 @@ export class SpeechEngine {
           this._requestWakeLock();
           audio.play().catch(err => {
             if (this.state !== 'playing') return;
+            if (isAutoplayBlocked(err)) {
+              // Keep the generated clip and the element; the next tap can
+              // resume it without regenerating or skipping the sentence.
+              this._setState('paused');
+              this._wantPlaying = true;
+              notifyNarrationBlocked();
+              return;
+            }
             this._audio = null;
             this._playingUrl = null;
             this._skipUnreadable(err);
           });
         } else {
+          // The previous load may have been interrupted, or its worker may
+          // have hung while we were paused. Start from a clean queue.
+          if (this.provider === 'piper') this._recoverVoice();
           this._startSentence(this.index);
         }
       }
@@ -1172,6 +1242,26 @@ export class SpeechEngine {
     this._startSentence(this.index, { autoplay: wasActive });
   }
 
+  /* A worker that hung can leave the Piper job queue blocked forever. Throw
+     away the queue and engine, then retry the current sentence from clean
+     state. Used by the dock retry button and by play() after a load that was
+     interrupted while paused. */
+  _recoverVoice() {
+    resetPiperEngine();
+    this._inFlight.clear();
+    this._errorStreak = 0;
+    this._chunkStartedAt = 0;
+  }
+
+  recover() {
+    if (!this.sentences.length) return;
+    if (this.provider !== 'piper') { this.restart(); return; }
+    this._invalidate();
+    this._recoverVoice();
+    this._wantPlaying = true;
+    this._startSentence(this.index, { autoplay: true });
+  }
+
   setRate(rate) {
     setTtsPrefs({ rate });
     const r = Math.max(0.5, Math.min(2, Number(rate) || 1));
@@ -1223,6 +1313,9 @@ export class SpeechEngine {
   applyVoiceChange() {
     this.voice = null;
     this._clearCache();
+    // A new voice needs a new ONNX session anyway; resetting also clears any
+    // jobs left behind by the previous voice.
+    if (this.provider === 'piper') resetPiperEngine();
     if (this.state === 'playing' || this.state === 'loading') this.restart();
   }
 
@@ -1264,7 +1357,7 @@ export class SpeechEngine {
       return;
     }
 
-    this._chunks = splitLongText(text, this.provider === 'piper' ? PIPER_CHUNK_CHARS : SYSTEM_CHUNK_CHARS);
+    this._chunks = splitLongText(text, this.provider === 'piper' ? this._piperChunkSize() : SYSTEM_CHUNK_CHARS);
     const seekFraction = this._seekFraction;
     this._seekFraction = null;
     this._chunkIndex = 0;
@@ -1432,6 +1525,16 @@ export class SpeechEngine {
       this._requestWakeLock();
     } catch (err) {
       if (!isCurrent()) return;
+      if (isAutoplayBlocked(err)) {
+        // iOS can pause the media element after a call or a lock and refuse
+        // to start it again without a gesture. Keep the clip so the banner's
+        // tap resumes this exact sentence instead of skipping through the book.
+        this._chunkStartedAt = 0;
+        this._setState('paused');
+        this._wantPlaying = true;
+        notifyNarrationBlocked();
+        return;
+      }
       // Keep the element unlocked, but report the stall so the retry logic
       // can restart this chunk; a later touch also resumes the session.
       this._audio = null;
@@ -1574,8 +1677,17 @@ export class SpeechEngine {
     return LEAN ? Math.max(3, Math.round(size * 0.6)) : size;
   }
 
+  _piperChunkSize() {
+    const tts = getPrefs().tts;
+    const id = this.voice?.voiceId || tts.piperVoice;
+    const quality = piperVoiceById(id)?.quality;
+    return quality === 'medium'
+      ? PIPER_CHUNK_CHARS_MEDIUM
+      : quality === 'high' ? PIPER_CHUNK_CHARS_HIGH : PIPER_CHUNK_CHARS;
+  }
+
   _chunkText(text) {
-    return splitLongText(text, PIPER_CHUNK_CHARS);
+    return splitLongText(text, this._piperChunkSize());
   }
 
   /* The next chunks to speak, starting at sentence `index`, chunk `fromChunk`. */

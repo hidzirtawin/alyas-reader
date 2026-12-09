@@ -2,14 +2,14 @@
 
 import { db } from './db.js';
 import {
-  getPrefs, setReaderPrefs, savePrefs, DEFAULT_READER,
+  getPrefs, setReaderPrefs, savePrefs, setTtsPrefs, DEFAULT_READER,
   FONTS, THEMES, DYSLEXIA_READER,
 } from './prefs.js';
 import { buildReflowable, buildComicBook, isComicFormat } from './renderers.js';
 import { PdfView } from './pdfview.js';
 import { ComicView } from './comicview.js';
 import { openLibrivox, stopLibrivox, librivoxActive } from './librivox.js';
-import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice } from './tts.js';
+import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice, getPiperProgress } from './tts.js';
 import {
   toast, modal, confirmDialog, contextMenu, closeAllModals, shortcutsModal,
   formatLabel, isModalOpen,
@@ -355,6 +355,7 @@ function getRefs() {
     ttsVoiceLabel: $('#ttsVoiceLabel'),
     ttsPos: $('#ttsPos'),
     ttsSpeedBtn: $('#ttsSpeedBtn'),
+    ttsRetryBtn: $('#ttsRetryBtn'),
     ttsSpeedPanel: $('#ttsSpeedPanel'),
     ttsSpeedRange: $('#ttsSpeedRange'),
     ttsSpeedValue: $('#ttsSpeedValue'),
@@ -471,6 +472,15 @@ function wireEvents(state) {
   window.addEventListener('beforeunload', onUnload);
   state.cleanup.push(() => document.removeEventListener('visibilitychange', onVis));
   state.cleanup.push(() => window.removeEventListener('beforeunload', onUnload));
+
+  const onNarrationBlocked = () => {
+    if (state.destroyed) return;
+    state.resumePending = true;
+    if (state.engine) state.engine._wantPlaying = true;
+    armAutoStart(state);
+  };
+  window.addEventListener('lumen:narration-blocked', onNarrationBlocked);
+  state.cleanup.push(() => window.removeEventListener('lumen:narration-blocked', onNarrationBlocked));
 
   refs.selBar.onmousedown = e => e.preventDefault();
   refs.selBar.onclick = e => handleSelectionAction(state, e);
@@ -1624,6 +1634,7 @@ function closeTTS(state, { hideDock = true } = {}) {
     state.ttsUiTimer = null;
     refs.ttsSpeedPanel.hidden = true;
     refs.ttsSpeedBtn.setAttribute('aria-expanded', 'false');
+    if (refs.ttsRetryBtn) refs.ttsRetryBtn.hidden = true;
     refs.ttsDock.classList.remove('is-open');
     refs.ttsEq.classList.remove('is-live');
     refs.ttsBtn.classList.remove('is-live');
@@ -1721,6 +1732,21 @@ async function prefetchOpeningAudio(state) {
 
 async function startTTS(state, { autoplay = true, start = null, startFraction = null, paused = false } = {}) {
   applyBookVoice(state);
+  const activeVoice = piperVoiceById(state.engine?.voice?.voiceId || getPrefs().tts.piperVoice);
+  if (constrainedDevice && activeVoice?.quality && activeVoice.quality !== 'low' && !state.slowVoiceNotice) {
+    state.slowVoiceNotice = true;
+    toast(`${activeVoice.name} is slower to generate on this device. If playback stalls, switch to a fast voice.`, 'info', {
+      actionLabel: 'Use Amy',
+      duration: 12000,
+      onAction: () => {
+        setTtsPrefs({ piperVoice: 'en_US-amy-low', piperSpeaker: 0 });
+        state.engine?.applyVoiceChange();
+        updateVoiceLabel(state);
+        updateReaderVoiceChip(state);
+        toast('Switched to Amy', 'ok');
+      },
+    });
+  }
   if (state.mode === 'comic') {
     toast('Comic pages are images, so there’s no text to narrate.', 'info');
     return;
@@ -1924,7 +1950,11 @@ function armAutoStart(state) {
   if (!state || state.destroyed) return;
   cancelAutoStart(state);
   const start = event => {
+    // The banner and the narration dock manage their own buttons; resuming on
+    // their pointerdown would start playback and then let the click handler
+    // toggle it straight back off.
     if (event?.target?.closest?.('#resumeBanner')) return;
+    if (event?.target?.closest?.('#ttsDock')) return;
     cancelAutoStart(state);
     hideResumeBanner();
     window.lumen?.resumeTTS?.();
@@ -2167,6 +2197,10 @@ function handleDockAction(state, action) {
     updateSpeedLabel();
     return;
   }
+  if (action === 'retry') {
+    state.engine?.recover?.();
+    return;
+  }
   if (action === 'librivox') {
     openLibrivox(state);
     return;
@@ -2295,6 +2329,21 @@ async function seekReaderTimeline(state, seconds) {
 function updateTTSTimeline(state) {
   if (!refs?.ttsSeek) return;
   if (state?.ttsSeeking) return;
+  if (refs.ttsRetryBtn) {
+    const engine = state.engine;
+    const phase = getPiperProgress?.().phase;
+    const waiting = engine?.state === 'loading'
+      && engine._chunkStartedAt
+      && Date.now() - engine._chunkStartedAt > 8000
+      && !['downloading', 'checking'].includes(phase);
+    refs.ttsRetryBtn.hidden = !waiting;
+    if (waiting && !state.stallNotice) {
+      state.stallNotice = true;
+      toast('Voice generation is taking longer than usual. Tap the restart button in the player to try again.', 'info', { duration: 7000 });
+    } else if (!waiting) {
+      state.stallNotice = false;
+    }
+  }
   if (state?.engine?.state === 'playing' && Date.now() - (state.lastSessionSave || 0) > 2000) {
     state.lastSessionSave = Date.now();
     rememberReadingSession(state);

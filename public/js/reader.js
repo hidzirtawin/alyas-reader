@@ -165,6 +165,8 @@ export async function openReader(app, bookId, target = {}) {
     ratio: 0,
     percent: 0,
     sentences: null,
+    prefetchedChapter: null,
+    prefetchedKey: '',
     continuous: false,
     continuousBook: null,
     bookmarks: [],
@@ -1875,6 +1877,10 @@ function onTTSSentence(state, sentence, index) {
     }
     state.timelineEntryIndex = sentence.meta?.timelineIndex ?? index;
     refs.ttsPos.textContent = `${local + 1} / ${total}`;
+    // Start buffering the next chapter well before the last sentence.
+    if (total - local - 1 <= Math.max(6, Math.ceil(total / 2))) {
+      prefetchNextChapter(state, chapter);
+    }
   }
   state.lastSessionSave = Date.now();
   rememberReadingSession(state);
@@ -1892,6 +1898,26 @@ function chapterHasBody(chapter) {
   holder.innerHTML = chapter.html;
   holder.querySelectorAll('h1,h2,h3,h4,h5,h6,figcaption').forEach(el => el.remove());
   return normalizedText(holder.textContent || '').replace(/\s+/g, ' ').trim().length >= 20;
+}
+
+/* The playback engine keeps a short window ahead, but near the end of a long
+   chapter that window can reach the boundary too late on a slow voice. Queue
+   the first sentences of the next chapter at the midpoint so the hand-off
+   has minutes of lead instead of seconds. */
+function prefetchNextChapter(state, chapterIndex) {
+  if (state.mode !== 'reflow' || !state.bookTimeline || !state.engine) return;
+  const next = chapterIndex + 1;
+  if (next >= state.book.chapters.length) return;
+  if (!chapterHasBody(state.book.chapters[next])) return;
+  const entries = state.bookTimeline.entries
+    .filter(entry => entry.chapterIndex === next)
+    .slice(0, 8);
+  if (!entries.length) return;
+  const key = state.engine._cacheKey?.(entries[0].text) || '';
+  if (state.prefetchedChapter === next && state.prefetchedKey === key) return;
+  state.prefetchedChapter = next;
+  state.prefetchedKey = key;
+  state.engine.prefetchTexts(entries.map(entry => entry.text), 8);
 }
 
 function showTTSHighlight(state, sentence) {

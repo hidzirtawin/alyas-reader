@@ -1704,23 +1704,25 @@ export class SpeechEngine {
     return out;
   }
 
-  prefetchTexts(texts = []) {
+  prefetchTexts(texts = [], budget = Math.min(4, this._lookahead())) {
     if (this.provider !== 'piper') return;
     // Called when a book opens or the next chapter is near: enough to start
     // instantly, without spending a phone's battery on a whole chapter that
     // may never be heard. Playback fills the rest of the buffer as it goes.
-    let budget = Math.min(4, this._lookahead());
+    // The next chapter gets a larger budget so a chapter boundary never has
+    // to wait for its first sentence.
+    let left = Math.max(1, Number(budget) || 1);
     for (const text of texts) {
-      if (budget <= 0) break;
+      if (left <= 0) break;
       const clean = cleanForSpeech(text);
       if (!clean) continue;
       for (const chunk of this._chunkText(clean)) {
-        if (budget <= 0) break;
+        if (left <= 0) break;
         const key = this._cacheKey(chunk);
         if (this._cache.has(key)) continue;
-        if (this._inFlight.has(key)) { budget--; continue; }
+        if (this._inFlight.has(key)) { left--; continue; }
         this._getAudio(chunk, false).catch(() => {});
-        budget--;
+        left--;
       }
     }
   }

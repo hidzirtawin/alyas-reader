@@ -11,7 +11,7 @@ import {
 import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
-  onPiperProgress, piperProgressLabel,
+  LIBRIVOX_VOICE_ID, onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,
 } from './tts.js';
@@ -669,7 +669,7 @@ export async function openVoiceModal({ onSaved } = {}) {
   const m = modal({
     eyebrow: 'Narration',
     title: 'Choose how Alya’s Reader speaks',
-    subtitle: 'Fast, offline neural voices from Piper — built for low-latency playback on phones.',
+    subtitle: 'Fast, offline Piper voices, plus a LibriVox-trained audiobook voice for long listening.',
     body,
     foot,
     wide: true,
@@ -746,6 +746,7 @@ export async function openVoiceModal({ onSaved } = {}) {
       { id: 'en_US-ryan-low', name: 'Ryan', tag: 'US · fast' },
       { id: 'en_GB-alan-low', name: 'Alan', tag: 'UK · fast' },
     ];
+    const librivoxVoice = all.find(v => v.id === LIBRIVOX_VOICE_ID) || null;
     return `
       <div class="presets">
         <div class="presets-head"><span>Fast voices</span><span class="dim">synthesize quicker on phones</span></div>
@@ -757,6 +758,16 @@ export async function openVoiceModal({ onSaved } = {}) {
         </div>
         <p class="preset-note">These lower-quality models generate faster and often stay ahead of playback on slower phones. Pick a regional voice below for the best quality.</p>
       </div>
+      ${librivoxVoice ? `<div class="presets" style="margin-top:12px">
+        <div class="presets-head"><span>Audiobook voice</span><span class="dim">LibriTTS · medium quality</span></div>
+        <div class="preset-grid">
+          <button class="preset${draft.piperVoice === librivoxVoice.id ? ' is-active' : ''}" data-fast="${esc(librivoxVoice.id)}">
+            <span class="preset-name">LibriVox<em>LibriTTS</em></span>
+            <span class="preset-desc">Trained on LibriVox volunteer recordings · 2,306 speakers.</span>
+          </button>
+        </div>
+        <p class="preset-note">More natural for long listening, but a ${librivoxVoice.sizeMB} MB download and slower to synthesize than the fast voices. Choose a narrator below.</p>
+      </div>` : ''}
       <div class="field" style="margin-bottom:10px;margin-top:12px">
         <label>Piper voices <span class="dim" style="font-weight:400">· ${all.length} voices · free · offline</span></label>
         <div style="display:flex;gap:8px;margin-top:2px">
@@ -777,7 +788,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         <span class="voice-progress-pct" id="voiceProgressPct">0%</span>
         <span class="voice-progress-text" id="voiceProgressText">Downloading voice…</span>
       </div>
-      <p class="hint" style="margin-top:10px">Only low-latency Piper voices are included. Models download once and stay cached offline; later sentences are generated while the previous one plays. Sources: <a href="https://github.com/rhasspy/piper" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">rhasspy/piper</a> · <a href="https://huggingface.co/rhasspy/piper-voices" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">voice models</a>.</p>`;
+      <p class="hint" style="margin-top:10px">Fast low-latency Piper voices plus the LibriVox (LibriTTS) audiobook voice. Models download once and stay cached offline; later sentences are generated while the previous one plays. Sources: <a href="https://github.com/rhasspy/piper" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">rhasspy/piper</a> · <a href="https://huggingface.co/rhasspy/piper-voices" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">voice models</a>.</p>`;
   }
 
   function renderPiperList() {
@@ -807,7 +818,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         <span class="playing-dot"></span>
         <span class="vname">${esc(v.name)}</span>
         <span class="vlang">${esc(v.country || v.accent)}${v.num_speakers > 1 ? ` · ${v.num_speakers} speakers` : ''}</span>
-        ${v.custom ? '<span class="vtag">Custom</span>' : v.community ? '<span class="vtag">Community</span>' : (v.quality ? `<span class="vtag">${v.quality === 'low' ? 'Fast' : esc(v.quality)}</span>` : '')}
+        ${v.custom ? '<span class="vtag">Custom</span>' : v.community ? '<span class="vtag">Community</span>' : v.id === LIBRIVOX_VOICE_ID ? '<span class="vtag">Audiobook</span>' : (v.quality ? `<span class="vtag">${v.quality === 'low' ? 'Fast' : esc(v.quality)}</span>` : '')}
       </button>`).join('')}
     `).join('');
     renderPiperSpeaker();
@@ -908,7 +919,7 @@ export async function openVoiceModal({ onSaved } = {}) {
       });
       if (!ok) return;
       await removeCustomVoice(v.id);
-      draft.piperVoice = 'en_US-libritts_r-medium';
+      draft.piperVoice = LIBRIVOX_VOICE_ID;
       draft.piperSpeaker = 0;
       renderTabs();
       toast('Imported voice removed', 'ok');

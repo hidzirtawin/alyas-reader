@@ -26,7 +26,7 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 - **HTML / ODT / RTF / FB2** — HTML is sanitised and flattened into readable chapters, ODT reads the OpenDocument text, RTF is converted to clean paragraphs, and FB2 fiction books keep their sections and titles.
 - **TXT / Markdown** — plain-text chapter detection, plus a safe Markdown renderer for headings, lists, quotes, code, links and emphasis.
 - **Comics (CBZ / CBR)** — page-by-page reader with natural page ordering, ComicInfo.xml metadata, first-page covers, a page-number grid, jump-to-page, zoom and swipe/keyboard page turns. Image-only pages can’t be rendered as speech. CBR support uses a bundled WASM build of libarchive (RAR v4 and v5).
-- **Fast narration** — 26 free, low-latency **Piper** neural voices across 13 languages, including American and British English. Runs locally in the browser; the default Amy voice downloads once in the background.
+- **Fast narration** — 26 free, low-latency **Piper** neural voices across 13 languages, including American and British English, plus the LibriVox (LibriTTS) audiobook voice with 2,306 selectable narrators. Runs locally in the browser; the default Amy voice downloads once in the background.
 - **Cleaner narration** — page numbers, folios, rules, bare links and ISBN lines are skipped instead of being read aloud or sent to voice generation.
 - **Voice-Generator option** — open its EPUB-to-Audio page inside Alya’s Reader and close it to return. It is a third-party service: EPUB text is sent to its hosted TTS service, and PDFs are uploaded for extraction. A privacy notice appears before opening it.
 - **Silent reading** — switch narration off entirely in Settings or the voice picker. The reader becomes text-only and the Listen controls disappear.
@@ -56,7 +56,7 @@ Open **Settings → Voice & narration → Configure**, or the voice button in th
 
 ### Piper — free, offline, fast voices
 
-Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in your browser. This build includes a focused catalog of **26 low-latency voices**:
+Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in your browser. This build includes a focused catalog of **26 low-latency voices** plus the medium-quality **LibriVox (LibriTTS)** audiobook voice:
 
 - American and British English, Arabic, Czech, Dutch, Finnish, French, German, Greek, Polish, Portuguese (Brazil), Spanish and Vietnamese
 - Single-speaker models selected for quicker synthesis on phones
@@ -65,7 +65,16 @@ Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in
 - The selected voice appears in a chip in the reader header; tap it to change voices
 - On larger devices the first sentences of a book are generated when the book opens, so the first Listen tap starts quickly; phones load the voice only when Listen is pressed
 
-The default voice is **Amy** (US English). Its model downloads once and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Models range from about 28 MB to 70 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
+The default voice is **Amy** (US English). Its model downloads once and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Fast models range from about 28 MB to 70 MB; the LibriVox voice is about 78 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
+
+### LibriVox (LibriTTS) audiobook voice
+
+The voice picker also includes **LibriVox (LibriTTS)** (`en_US-libritts_r-medium`), a Piper model trained on LibriVox volunteer audiobook recordings. It is a medium-quality, multi-speaker model with **2,306 selectable voices**.
+
+- Choose the **LibriVox · LibriTTS** preset at the top of the voice picker.
+- Pick a narrator in the speaker list; search it or use **Show more** to browse all 2,306.
+- It is larger and slower to synthesize than the fast voices, so it is not the default. After the first download it works offline.
+- Speaker ids are anonymous training voices (for example “Voice 103”). They are not the LibriVox volunteers whose recordings trained the model, and they are not clones of commercial narrators.
 
 ### LibriVox — free human narration
 
@@ -83,7 +92,7 @@ Search terms are sent to archive.org only when you search, and audio streams fro
 
 Use the **Voice-Generator** button in the library to open its EPUB-to-Audio page in an embedded panel. Alya’s Reader remains open, but you must select a file in Voice-Generator’s own file picker; a book in Alya’s library is not transferred automatically. For EPUBs, its converter extracts text in the browser and sends text chunks to its hosted TTS service. Its PDF path uploads the selected PDF for extraction. Use only if you accept that processing. The **Open separately** option is available if embedding does not work in your browser.
 
-**Not included:** medium/high-quality models, multi-speaker catalogs, regional accent packs, celebrity clones, or the proprietary narrators used by Audible, Libby and OverDrive. Those narrators are human or licensed voices, and unauthorized impersonations are intentionally excluded.
+**Not included:** additional medium/high-quality models beyond LibriTTS, other multi-speaker catalogs, regional accent packs, celebrity clones, or the proprietary narrators used by Audible, Libby and OverDrive. Those narrators are human or licensed voices, and unauthorized impersonations are intentionally excluded.
 
 ### No voice at all
 

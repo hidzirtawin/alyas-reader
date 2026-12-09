@@ -46,10 +46,14 @@ export function defaultVoiceURI() {
 }
 
 /* ── Piper voices ───────────────────────────────────────────────── */
-/* Single-speaker English voices from rhasspy/piper-voices.
-   Names describe tone and accent; these are not celebrity voices. */
-/* Full Piper catalog: 178 official voices plus the Australian community model.
-   The catalog is served locally; only the voice model is fetched from Hugging Face. */
+/* Fast voices plus the LibriVox audiobook voice, from rhasspy/piper-voices.
+   Names describe tone and accent; these are not celebrity voices. The catalog
+   is served locally; only the selected voice model is fetched from Hugging Face.
+   LibriTTS is a medium-quality multi-speaker model trained on LibriVox
+   volunteer recordings. It is the deliberate exception to the fast-only
+   catalog: slower to generate, but noticeably more natural for long listening. */
+export const LIBRIVOX_VOICE_ID = 'en_US-libritts_r-medium';
+
 const FALLBACK_PIPER = [{
   id: 'en_US-amy-low', name: 'Amy', lang: 'en_US', language: 'English',
   country: 'United States', quality: 'low', num_speakers: 1, speaker_id_map: {},
@@ -83,7 +87,8 @@ export function loadPiperCatalog() {
   piperCatalogPromise = fetch(new URL(`../vendor/piper/voices.json?v=${build}`, import.meta.url), { cache: 'no-cache' })
     .then(r => r.ok ? r.json() : Promise.reject(new Error('catalog missing')))
     .then(async data => {
-      const list = (Array.isArray(data) ? data : data.voices || []).filter(v => v.quality === 'low');
+      const list = (Array.isArray(data) ? data : data.voices || [])
+        .filter(v => v.quality === 'low' || v.id === LIBRIVOX_VOICE_ID);
       piperVoices = list.map(v => ({
         ...v,
         accent: v.accent || (
@@ -94,7 +99,7 @@ export function loadPiperCatalog() {
         ),
         sizeMB: Math.max(1, Math.round((v.size_bytes || 0) / 1048576)),
       }));
-      // This build is fast-voice only; imported/custom models are not listed.
+      // Fast voices plus LibriTTS; imported/custom models are not listed.
       piperVoices = piperVoices.filter(v => !v.custom);
       const tts = getPrefs().tts;
       if (tts.provider === 'piper' && !piperVoices.some(v => v.id === tts.piperVoice)) {
@@ -283,9 +288,9 @@ export function piperProgressLabel(p = piperProgress) {
 
 /* Audiobook-style presets built from original Piper voices. These are not
    clones of Audible, Libby or OverDrive narrators — those are human or
-   proprietary voices. The LibriVox preset uses LibriTTS, a model trained
-   on LibriVox volunteer audiobook recordings. */
-
+   proprietary voices. LibriTTS is an open model trained on LibriVox volunteer
+   audiobook recordings; its 2,306 speakers are anonymous voice ids, not the
+   volunteers who recorded the training data. */
 
 export function piperVoiceForLanguage(language = '') {
   const base = String(language).toLowerCase().replace('_', '-').split('-')[0];

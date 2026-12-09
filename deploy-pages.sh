@@ -13,6 +13,9 @@ BUILD="$(date -u +%Y%m%d%H%M)-$(git -C "$ROOT" rev-parse --short HEAD)"
 
 cp -R "$ROOT/public/." "$TMP/"
 find "$TMP" -name '.DS_Store' -delete
+# The diagnostic EPUB is only used by local browser probes; it is not part of
+# the reader and should not be published.
+rm -rf "$TMP/_diag"
 
 python3 - "$TMP" "$BUILD" <<'PY'
 import json, pathlib, re, sys

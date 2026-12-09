@@ -8,7 +8,7 @@ import {
 import { buildReflowable, buildComicBook, isComicFormat } from './renderers.js';
 import { PdfView } from './pdfview.js';
 import { ComicView } from './comicview.js';
-import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, audioContext } from './tts.js';
+import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice } from './tts.js';
 import {
   toast, modal, confirmDialog, contextMenu, closeAllModals, shortcutsModal,
   formatLabel, isModalOpen,
@@ -35,9 +35,19 @@ function rememberReadingSession(state) {
   const engine = state.engine;
   let sentenceIndex = null;
   let sentenceFraction = 0;
+  let chapterIndex = state.chapterIndex || 0;
   try {
     if (engine?.sentences?.length) {
-      sentenceIndex = Number.isFinite(engine.index) ? engine.index : null;
+      const sentence = engine.sentences[engine.index];
+      const meta = sentence?.meta;
+      if (state.mode === 'reflow' && meta && Number.isFinite(meta.localIndex)) {
+        // The engine queue spans the whole book; the saved session is
+        // chapter-local, which is what restoreReadingSession expects.
+        chapterIndex = meta.chapterIndex ?? chapterIndex;
+        sentenceIndex = meta.localIndex;
+      } else {
+        sentenceIndex = Number.isFinite(engine.index) ? engine.index : null;
+      }
       sentenceFraction = Number(engine.getSentenceProgress?.() || 0);
     }
   } catch {}
@@ -49,7 +59,7 @@ function rememberReadingSession(state) {
   try {
     sessionStorage.setItem(READER_SESSION, JSON.stringify({
       bookId: state.bookId,
-      chapterIndex: state.chapterIndex || 0,
+      chapterIndex,
       page: state.mode === 'pdf' ? (state.ttsPage || resume?.page || state.page || null) : (state.page || null),
       ratio: state.ratio || 0,
       at: Date.now(),
@@ -95,11 +105,10 @@ export function restoreReadingSession(app) {
       setTimeout(() => {
         const state = window.lumen?.reader;
         const engine = state?.engine;
-        const ctx = audioContext?.();
-        const blocked = (ctx && ctx.state !== 'running')
-          || !engine
+        const blocked = !engine
           || engine.state === 'idle'
-          || engine.state === 'paused';
+          || engine.state === 'paused'
+          || (engine.provider === 'piper' && engine.state === 'loading' && !engine._audio);
         if (!blocked) return;
         try { engine?.pause?.(); } catch {}
         window.lumen?.armAutoStart?.();
@@ -161,6 +170,7 @@ export async function openReader(app, bookId, target = {}) {
     highlights: [],
     engine: null,
     ttsPage: null,
+    ttsScope: null,
     ttsAdvancing: false,
     destroyed: false,
     userScrolled: false,
@@ -189,7 +199,7 @@ export async function openReader(app, bookId, target = {}) {
   refs.ttsBtn.hidden = !getPrefs().tts.enabled || state.mode === 'comic';
   refs.stage.innerHTML = loadingMarkup(record.title);
 
-  if (state.mode !== 'comic' && getPrefs().tts.enabled && getPrefs().tts.provider === 'piper') {
+  if (state.mode !== 'comic' && getPrefs().tts.enabled && getPrefs().tts.provider === 'piper' && !constrainedDevice) {
     const voiceId = getPrefs().tts.piperVoice;
     setTimeout(() => {
       if (!state.destroyed) warmPiperEngine(voiceId).catch(() => {});
@@ -666,7 +676,6 @@ function activateContinuousChapter(state, index, opts = {}) {
   state.chapterIndex = index;
   state.chapter = chapter;
   state.sentences = null;
-  state.prefetchedChapter = null;
   state.wordsBefore = state.book.chapters.slice(0, index).reduce((sum, c) => sum + (c.words || 0), 0);
   state.ratio = opts.ratio || 0;
   state.renderToken++;
@@ -724,7 +733,6 @@ function updateContinuousActiveFromScroll(state) {
   state.article = active.querySelector('.reading');
   state.wordsBefore = state.book.chapters.slice(0, index).reduce((sum, c) => sum + (c.words || 0), 0);
   state.sentences = null;
-  state.prefetchedChapter = null;
   if (state.chapter) refs.readerChapterTitle.textContent = state.chapter.label || `Chapter ${index + 1}`;
   if (active.dataset.hlApplied !== '1') {
     applyStoredHighlights(state);
@@ -986,7 +994,16 @@ async function ensureReflowTimeline(state) {
       for (const record of chapterTimelineRecords(chapters[chapterIndex])) {
         const wordCount = record.wordRanges.length;
         byChapter[chapterIndex].push(entries.length);
-        entries.push({ chapterIndex, sentenceIndex: record.meta.localIndex, wordCount, weight: wordCount * 5 });
+        entries.push({
+          chapterIndex,
+          sentenceIndex: record.meta.localIndex,
+          text: record.text,
+          wordCount,
+          weight: wordCount * 5,
+          // The same objects double as the engine's continuous sentence queue,
+          // so a big book does not allocate a second copy of every sentence.
+          meta: { chapterIndex, localIndex: record.meta.localIndex, timelineIndex: entries.length },
+        });
       }
       if ((chapterIndex & 15) === 15) await new Promise(resolve => setTimeout(resolve, 0));
     }
@@ -1044,6 +1061,28 @@ function buildChapterSentences(state) {
   out.forEach((sentence, index) => { sentence.meta.timelineIndex = globalEntries[index]; });
   state.sentences = out;
   return out;
+}
+
+/* Narration spans the whole book, not one chapter at a time. The timeline
+   already holds every sentence in reading order, so the engine can keep a
+   single queue across chapters; when a sentence belongs to another chapter
+   the reader renders that chapter only to place the highlight. This removes
+   the engine reload (and the gap where iOS could drop the audio session) at
+   every chapter boundary. */
+function buildBookSentences(state) {
+  const timeline = state.bookTimeline;
+  if (!timeline?.entries?.length) return null;
+  return timeline.entries;
+}
+
+function globalSentenceIndex(state, chapterIndex, localIndex) {
+  const chapters = state.bookTimeline?.byChapter || [];
+  const map = chapters[chapterIndex];
+  if (map?.length) return map[clamp(localIndex || 0, 0, map.length - 1)];
+  for (let i = chapterIndex + 1; i < chapters.length; i++) {
+    if (chapters[i].length) return chapters[i][0];
+  }
+  return 0;
 }
 
 /* ── highlights in the page ──────────────────────────────────────── */
@@ -1651,6 +1690,9 @@ function applyBookVoice(state) {
 
 async function prefetchOpeningAudio(state) {
   if (!state || state.destroyed || state.mode === 'comic') return;
+  // Do not wake the 60 MB voice model just because a book was opened. On a
+  // phone the model is loaded by the Listen tap, which keeps the reader light.
+  if (constrainedDevice) return;
   const tts = getPrefs().tts;
   if (!tts.enabled || tts.provider !== 'piper') return;
   applyBookVoice(state);
@@ -1697,15 +1739,21 @@ async function startTTS(state, { autoplay = true, start = null, startFraction = 
     });
   }
   await ensureReflowTimeline(state);
-  const sentences = buildChapterSentences(state);
+  const chapterSentences = buildChapterSentences(state);
+  const bookSentences = buildBookSentences(state);
+  const sentences = bookSentences || chapterSentences;
   if (!sentences.length) return false;
-  let index = start;
+  let localIndex = start;
   let fraction = startFraction;
-  if (index == null && state.resumePoint && state.resumePoint.chapterIndex === state.chapterIndex) {
-    index = state.resumePoint.sentenceIndex;
+  if (localIndex == null && state.resumePoint && state.resumePoint.chapterIndex === state.chapterIndex) {
+    localIndex = state.resumePoint.sentenceIndex;
     if (fraction == null) fraction = state.resumePoint.fraction;
   }
-  if (index == null) index = firstVisibleSentence(state, sentences);
+  if (localIndex == null) localIndex = firstVisibleSentence(state, chapterSentences);
+  const index = bookSentences
+    ? globalSentenceIndex(state, state.chapterIndex, localIndex)
+    : localIndex;
+  state.ttsScope = bookSentences ? 'book' : 'chapter';
   openDock(state);
   state.ttsPage = null;
   state.engine.load(sentences, {
@@ -1767,25 +1815,44 @@ function firstVisibleSentence(state, sentences) {
 }
 
 function onTTSSentence(state, sentence, index) {
-  refs.ttsPos.textContent = `${index + 1} / ${state.engine.total}`;
-  state.ttsCurrentSentence = sentence;
+  let local = index;
+  let total = state.engine.total;
   state.ttsCurrentWordIndex = -1;
   if (state.mode === 'pdf') {
+    refs.ttsPos.textContent = `${index + 1} / ${total}`;
+    state.ttsCurrentSentence = sentence;
     const page = sentence.page || state.ttsPage || state.page || 1;
     state.timelineEntryIndex = state.pdfTimeline?.byPage?.[page - 1]?.[index] ?? null;
   } else {
     const chapter = sentence.meta?.chapterIndex ?? state.chapterIndex;
-    state.timelineEntryIndex = state.bookTimeline?.byChapter?.[chapter]?.[sentence.meta?.localIndex ?? index] ?? null;
+    // Narration is one continuous book-wide queue, so reaching a new chapter
+    // only needs its page rendered for the highlight; the audio element and
+    // the engine keep running without a reload.
+    if (chapter !== state.chapterIndex) {
+      renderChapter(state, chapter, { ratio: 0, keepDock: true });
+    }
+    const chapterSentences = buildChapterSentences(state);
+    local = sentence.meta?.localIndex ?? index;
+    total = chapterSentences.length || total;
+    const record = chapterSentences[local];
+    if (record) {
+      sentence.range = record.range;
+      sentence.wordRanges = record.wordRanges;
+      state.ttsCurrentSentence = record;
+    } else {
+      state.ttsCurrentSentence = sentence;
+    }
+    state.timelineEntryIndex = sentence.meta?.timelineIndex ?? index;
+    refs.ttsPos.textContent = `${local + 1} / ${total}`;
   }
   state.lastSessionSave = Date.now();
   rememberReadingSession(state);
-  prefetchNextChapter(state, index);
   if (!getPrefs().tts.highlight) return;
   if (state.mode === 'pdf') {
     state.pdfView?.showHighlight(sentence);
     return;
   }
-  showTTSHighlight(state, sentence);
+  showTTSHighlight(state, state.ttsCurrentSentence || sentence);
 }
 
 function chapterHasBody(chapter) {
@@ -1794,34 +1861,6 @@ function chapterHasBody(chapter) {
   holder.innerHTML = chapter.html;
   holder.querySelectorAll('h1,h2,h3,h4,h5,h6,figcaption').forEach(el => el.remove());
   return normalizedText(holder.textContent || '').replace(/\s+/g, ' ').trim().length >= 20;
-}
-
-function sentencesFromChapter(chapter) {
-  if (!chapter?.html) return [];
-  const holder = document.createElement('div');
-  holder.className = 'reading';
-  holder.innerHTML = chapter.html;
-  const map = buildTextMap(holder);
-  const out = [];
-  for (const block of splitNarrationBlocks(map.text)) {
-    for (const seg of detectSentenceSegments(block.text)) {
-      const text = seg.text.trim();
-      if (text.length >= 2 && !isNarrationJunk(text)) out.push(text);
-    }
-  }
-  return out;
-}
-
-function prefetchNextChapter(state, index) {
-  if (state.mode !== 'reflow' || !state.book?.chapters?.length) return;
-  if (index < (state.engine?.total || 0) - 2) return;
-  const nextIndex = state.chapterIndex + 1;
-  if (nextIndex >= state.book.chapters.length || state.prefetchedChapter === nextIndex) return;
-  if (!chapterHasBody(state.book.chapters[nextIndex])) return;
-  const texts = sentencesFromChapter(state.book.chapters[nextIndex]).slice(0, 3);
-  if (!texts.length) return;
-  state.prefetchedChapter = nextIndex;
-  state.engine?.prefetchTexts(texts);
 }
 
 function showTTSHighlight(state, sentence) {
@@ -1920,6 +1959,18 @@ function hideResumeBanner() {
   cancelAutoStart(S);
 }
 
+function ttsPositionLabel(state) {
+  const engine = state.engine;
+  if (!engine?.total) return '';
+  const sentence = engine.sentences?.[engine.index];
+  const meta = sentence?.meta;
+  if (state.mode === 'reflow' && meta && Number.isFinite(meta.localIndex)) {
+    const total = state.bookTimeline?.byChapter?.[meta.chapterIndex]?.length || engine.total;
+    return `${meta.localIndex + 1} / ${total}`;
+  }
+  return `${Math.min((engine.index || 0) + 1, engine.total)} / ${engine.total}`;
+}
+
 function updateTTSState(state, st) {
   if (!refs) return;
   const btn = refs.ttsDock.querySelector('.tts-play');
@@ -1949,12 +2000,10 @@ function updateTTSState(state, st) {
   }
   if (refs.ttsPercent && st !== 'loading') refs.ttsPercent.hidden = true;
   if (st === 'loading') {
-    const e = state.engine;
-    refs.ttsPos.textContent = e?.total && (e.index || 0) > 0
-      ? `Preparing ${Math.min(e.index + 1, e.total)} / ${e.total}…`
-      : 'Loading voice…';
+    const label = ttsPositionLabel(state);
+    refs.ttsPos.textContent = label ? `Preparing ${label}…` : 'Loading voice…';
   } else if (st === 'playing' && state.engine?.total) {
-    refs.ttsPos.textContent = `${Math.min((state.engine.index || 0) + 1, state.engine.total)} / ${state.engine.total}`;
+    refs.ttsPos.textContent = ttsPositionLabel(state);
   }
   if (navigator.mediaSession) {
     try {
@@ -2010,6 +2059,16 @@ function onTTSEnd(state) {
       }
       toast('You’ve reached the end of the book.', 'ok');
     }
+    return;
+  }
+  if (state.mode === 'reflow' && state.ttsScope === 'book') {
+    // The queue covered the whole book, so this is the true end; there is no
+    // chapter hand-off left to perform.
+    state.engine?.stop();
+    if ('mediaSession' in navigator) {
+      try { navigator.mediaSession.playbackState = 'none'; } catch {}
+    }
+    toast('You’ve reached the end of the book.', 'ok');
     return;
   }
   if (state.chapterIndex < state.book.chapters.length - 1) {
@@ -2206,6 +2265,14 @@ async function seekReaderTimeline(state, seconds) {
       return state.engine.seekToSentence(entry.sentenceIndex, fraction);
     }
     return startPdfTTS(state, { page: entry.page, start: entry.sentenceIndex, startFraction: fraction, autoplay, paused });
+  }
+
+  if (state.ttsScope === 'book') {
+    // Engine sentences and timeline entries are the same list in book scope,
+    // so a seek is just another index in the continuous queue. onTTSSentence
+    // renders the destination chapter for the highlight.
+    state.timelineEntryIndex = index;
+    return state.engine.seekToSentence(index, fraction);
   }
 
   if (state.chapterIndex !== entry.chapterIndex) {

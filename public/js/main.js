@@ -9,7 +9,7 @@ import { openReader, closeReader, restoreReadingSession } from './reader.js';
 import { shortcutsModal, toast } from './ui.js';
 import { openBookSources } from './sources.js';
 import { startSleepTimer, cancelSleepTimer, getSleepTimer, formatSleepRemaining } from './sleep.js';
-import { loadPiperCatalog, warmPiperEngine, onPiperProgress, piperProgressLabel } from './tts.js';
+import { loadPiperCatalog, warmPiperEngine, onPiperProgress, piperProgressLabel, constrainedDevice } from './tts.js';
 import { resumeAudioExports } from './audioexport.js';
 import { $, $$, clamp, formatBytes, debounce, icon } from './util.js';
 
@@ -283,6 +283,10 @@ function renderVoicePill(p) {
 function warmDefaultVoice() {
   const tts = getPrefs().tts;
   if (!tts.enabled || tts.provider !== 'piper') return;
+  // On phones, leave the model alone until Listen is actually pressed. The
+  // wasm session is the heaviest thing this app holds; loading it at boot is
+  // what made iOS reload the whole page.
+  if (constrainedDevice) return;
   onPiperProgress(renderVoicePill);
   setTimeout(() => {
     warmPiperEngine(tts.piperVoice).catch(err => {

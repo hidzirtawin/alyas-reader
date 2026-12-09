@@ -20,10 +20,21 @@ self.addEventListener('activate', event => {
   })());
 });
 
+/* Keep the shell and small modules offline. Huge wasm/voice assets are not
+   duplicated into the runtime cache: cloning a 20 MB wasm response while the
+   browser is also compiling it is a needless memory spike on a phone. */
+const MAX_CACHE_BYTES = 8 * 1024 * 1024;
+
 function cachePut(request, response) {
-  if (response && response.ok) {
+  if (cacheable(response)) {
     caches.open(CACHE).then(cache => cache.put(request, response)).catch(() => {});
   }
+}
+
+function cacheable(response) {
+  if (!response || !response.ok) return false;
+  const length = Number(response.headers.get('content-length')) || 0;
+  return !length || length <= MAX_CACHE_BYTES;
 }
 
 self.addEventListener('fetch', event => {
@@ -54,7 +65,7 @@ self.addEventListener('fetch', event => {
     if (cached) return cached;
     try {
       const response = await fetch(request);
-      cachePut(request, response.clone());
+      if (cacheable(response)) cachePut(request, response.clone());
       return response;
     } catch {
       return cached || Response.error();

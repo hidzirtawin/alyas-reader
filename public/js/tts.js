@@ -866,14 +866,8 @@ export function unlockAudio() {
   return ctx;
 }
 
-/* Unlock on the very first interaction anywhere in the app, so playback
-   started later (after a fetch or a chapter change) is never blocked. */
-if (typeof document !== 'undefined') {
-  const firstGesture = () => unlockAudio();
-  document.addEventListener('pointerdown', firstGesture, { capture: true, once: true });
-  document.addEventListener('touchstart', firstGesture, { capture: true, once: true });
-  document.addEventListener('keydown', firstGesture, { capture: true, once: true });
-}
+/* Previews keep using Web Audio, so this is unlocked from the preview tap.
+   Live narration uses its own <audio> element and never needs an AudioContext. */
 
 function decodeAudioBlob(ctx, blob) {
   return blob.arrayBuffer().then(bytes => new Promise((resolve, reject) => {
@@ -907,18 +901,30 @@ function decodeAudioBlob(ctx, blob) {
    at every 800-character boundary. */
 const PIPER_CHUNK_CHARS = 420;
 const SYSTEM_CHUNK_CHARS = 240;
-const LOOKAHEAD_CHUNKS = { low: 8, medium: 10, high: 10 };
+/* About 30–45 seconds of speech ahead. More than that only burns battery and
+   memory; the reference reader keeps a similarly small window and refills it
+   as playback advances. */
+const LOOKAHEAD_CHUNKS = { low: 6, medium: 6, high: 5 };
 const CLIP_CACHE_MAX = 14;
 const CLIP_CACHE_MAX_BYTES = 48 * 1024 * 1024;
-const DECODED_MAX_BUFFERS = 3;
-const DECODED_MAX_BYTES = 20 * 1024 * 1024;
-/* A device that reports little memory keeps a shallower buffer. */
-const LEAN = (() => {
+/* Phones and very small machines keep a shallower buffer. Safari does not
+   expose deviceMemory, so an iPhone/iPad has to be recognised by its user
+   agent; without this check the engine kept desktop-sized caches on iOS. */
+const IS_IOS = (() => {
+  try {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    return /Macintosh/.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+  } catch { return false; }
+})();
+export const constrainedDevice = (() => {
+  if (IS_IOS) return true;
   try {
     const mem = Number(navigator.deviceMemory) || 0;
     return mem > 0 && mem <= 4;
   } catch { return false; }
 })();
+const LEAN = constrainedDevice;
 
 function clipBytes(blob) {
   return blob?.size || 0;
@@ -942,12 +948,6 @@ export class SpeechEngine {
     this._audioEl = null;
     this._keepAlive = null;
     this._primed = false;
-    this._audioSource = null;
-    this._audioBuffer = null;
-    this._audioGain = null;
-    this._audioOffset = 0;
-    this._audioStartedAt = 0;
-    this._audioRate = 1;
     this._seekFraction = null;
     this._chunkSeekFraction = null;
     this._completed = false;
@@ -958,10 +958,9 @@ export class SpeechEngine {
     this._chunkStartedAt = 0;
     this._audioUrl = null;
     this._playingKey = null;
-    this._upcomingKeys = null;
+    this._playingUrl = null;
     this._cache = new Map();
     this._inFlight = new Map();
-    this._decoded = new Map();
     this._pauseTimer = null;
     this._wakeLock = null;
     this._errorStreak = 0;
@@ -994,19 +993,15 @@ export class SpeechEngine {
     this._watchdog = setInterval(() => {
       if (this.state === 'playing' && this._pendingAdvance) {
         this._runPendingAdvance();
-      } else if (this.state === 'playing' && this._audioSource) {
+      } else if (this.state === 'playing' && this._audio) {
         this._requestWakeLock();
-        if (sharedAudioCtx && sharedAudioCtx.state !== 'running') {
-          try { sharedAudioCtx.resume(); } catch {}
-        }
-        // If iOS swallowed the `ended` callback, move on instead of dying.
-        if (sharedAudioCtx && this._audioBuffer) {
-          const elapsed = (sharedAudioCtx.currentTime - this._audioStartedAt) * this._audioRate;
-          if (elapsed > this._audioBuffer.duration - this._audioOffset + 10) {
-            this._audioSource.onended = null;
-            this._stopWebAudio(true);
-            this._advanceChunk();
-          }
+        if (this._audio.ended) {
+          this._audio.onended = null;
+          this._audio = null;
+          this._playingUrl = null;
+          this._advanceChunk();
+        } else if (this._audio.paused) {
+          this._audio.play().catch(() => {});
         }
       } else if (this.state === 'playing' && !this._audio) {
         // Playback state without a source: audio was interrupted before it
@@ -1016,14 +1011,6 @@ export class SpeechEngine {
         else if (Date.now() - this._stalledAt > 9000) {
           this._stalledAt = 0;
           if (this.provider === 'piper') this._speakChunk();
-        }
-      } else if (this.state === 'playing' && this._audio) {
-        this._requestWakeLock();
-        if (this._audio.ended) {
-          this._audio.onended = null;
-          this._advanceChunk();
-        } else if (this._audio.paused) {
-          this._audio.play().catch(() => {});
         }
       } else if (this.state === 'loading') {
         this._requestWakeLock();
@@ -1070,14 +1057,25 @@ export class SpeechEngine {
       if (this.provider === 'system') {
         this._setPlaying();
         this._speakSystemChunk();
-      } else if (this._resumeWebAudio()) {
-        // resumed from the exact spot inside the generated clip
-      } else if (this._audio) {
-        this._startKeepAlive();
-        this._setPlaying();
-        this._audio.play().catch(err => this._fail(err.message));
       } else {
-        this._startSentence(this.index);
+        const audio = this._audio;
+        if (audio && !audio.ended && this._playingUrl === audio.src) {
+          // Re-arm the events with a fresh token, then continue the same media
+          // element exactly where it paused. Keeping one element is what lets
+          // iOS carry the unlocked session across a long pause.
+          this._armAudioEvents(audio);
+          this._startKeepAlive();
+          this._setState('playing');
+          this._requestWakeLock();
+          audio.play().catch(err => {
+            if (this.state !== 'playing') return;
+            this._audio = null;
+            this._playingUrl = null;
+            this._skipUnreadable(err);
+          });
+        } else {
+          this._startSentence(this.index);
+        }
       }
       return;
     }
@@ -1089,7 +1087,6 @@ export class SpeechEngine {
   // Called synchronously from a tap so iOS allows the later async playback.
   _primeAudio() {
     if (this.provider !== 'piper') return;
-    unlockAudio();
     this._startKeepAlive();
     if (!this._audioEl) this._audioEl = new Audio();
     if (this._primed) return;
@@ -1125,7 +1122,6 @@ export class SpeechEngine {
     if (this.provider === 'system') {
       try { speechSynthesis.cancel(); } catch {}
     } else {
-      this._pauseWebAudio();
       if (this._audio) {
         try { this._audio.pause(); } catch {}
       }
@@ -1174,22 +1170,12 @@ export class SpeechEngine {
   setRate(rate) {
     setTtsPrefs({ rate });
     const r = Math.max(0.5, Math.min(2, Number(rate) || 1));
-    if (this.provider !== 'system' && this._audioSource) {
-      try { this._audioSource.playbackRate.value = r; this._audioRate = r; } catch {}
-    }
     if (this.provider !== 'system' && this._audio) {
       try { this._audio.playbackRate = r; } catch {}
     }
   }
 
   _getClipProgress() {
-    if (this._audioBuffer && sharedAudioCtx) {
-      let position = this._audioOffset;
-      if (this._audioSource && sharedAudioCtx.state === 'running') {
-        position += Math.max(0, sharedAudioCtx.currentTime - this._audioStartedAt) * this._audioRate;
-      }
-      return { position: Math.min(position, this._audioBuffer.duration), duration: this._audioBuffer.duration };
-    }
     if (this._audio && Number.isFinite(this._audio.duration) && this._audio.duration > 0) {
       return { position: this._audio.currentTime || 0, duration: this._audio.duration };
     }
@@ -1237,15 +1223,17 @@ export class SpeechEngine {
 
   destroy() {
     this.stop();
-    this._stopWebAudio(true);
-    try { this._audioGain?.disconnect(); } catch {}
-    this._audioGain = null;
     try { speechSynthesis.removeEventListener?.('voiceschanged', this._onVoices); } catch {}
     document.removeEventListener('visibilitychange', this._onVisibility);
     window.removeEventListener('lumen:narration-resume', this._onAppResume);
     clearInterval(this._watchdog);
     this._clearCache();
     this.sentences = [];
+    if (this._audioEl) {
+      try { this._audioEl.pause(); } catch {}
+      try { this._audioEl.removeAttribute('src'); this._audioEl.load(); } catch {}
+      this._audioEl = null;
+    }
     this._releaseWakeLock();
   }
 
@@ -1300,10 +1288,6 @@ export class SpeechEngine {
       // Keep the buffer full while this chunk plays: the rest of the current
       // sentence first, then as many following sentences as the budget allows.
       this._prefetch(this.index, this._chunkIndex + 1);
-      this._upcomingKeys = new Set(
-        this._chunkList(this.index, this._chunkIndex + 1, LEAN ? 1 : 2).map(text => this._cacheKey(text)),
-      );
-      this._predecodeAhead(this.index, this._chunkIndex + 1);
     }
   }
 
@@ -1346,6 +1330,36 @@ export class SpeechEngine {
     }, 20);
   }
 
+  /* Narration uses one media element for every clip. Unlike Web Audio, the
+     element keeps the unlocked session through a multi-second generation gap,
+     a phone call or a locked screen on iOS, and it never holds decoded
+     float audio in memory. This is the playback model used by Alexandria /
+     PolyVox-style readers: generate a bounded queue of clips, play them in
+     order, and hand the same element the next blob. */
+  _armAudioEvents(audio) {
+    const token = ++this._token;
+    const url = this._playingUrl;
+    const isCurrent = () => token === this._token
+      && this._audio === audio
+      && this._playingUrl === url
+      && audio.src === url;
+    audio.onended = () => {
+      // Browsers can deliver a stale ended event after a seek or a source
+      // replacement. Only a real end of the active source advances.
+      if (!isCurrent() || !audio.ended) return;
+      this._audio = null;
+      this._playingUrl = null;
+      this._advanceChunk();
+    };
+    audio.onerror = () => {
+      if (!isCurrent()) return;
+      this._audio = null;
+      this._playingUrl = null;
+      this._skipUnreadable(new Error('The generated audio could not be played.'));
+    };
+    return { token, isCurrent };
+  }
+
   async _speakAudioChunk(chunk) {
     const token = ++this._token;
     this._chunkStartedAt = Date.now();
@@ -1369,179 +1383,55 @@ export class SpeechEngine {
     }
     if (token !== this._token) return;
 
-    if (await this._playAudioBuffer(entry, token)) return;
-    if (token !== this._token) return;
-
-    this._playingKey = entry.key || null;
     const prefs = getPrefs().tts;
-    const audio = this._audioEl || new Audio();
+    const audio = this._audioEl || (this._audioEl = new Audio());
+    try { audio.pause(); } catch {}
+    audio.onended = null;
+    audio.onerror = null;
     const seekFraction = this._chunkSeekFraction;
     this._chunkSeekFraction = null;
     try { audio.setAttribute('playsinline', ''); } catch {}
-    audio.src = entry.url;
-    this._audio = audio;
+    this._playingKey = entry.key || null;
+    this._playingUrl = entry.url;
     this._audioUrl = entry.url;
+    this._audio = audio;
+    audio.src = entry.url;
     audio.volume = clampNum(prefs.volume ?? 0.9, 0, 1);
     audio.playbackRate = clampNum(prefs.rate, 0.5, 2);
     audio.preservesPitch = true;
+
+    const { isCurrent } = this._armAudioEvents(audio);
+
     if (seekFraction != null && seekFraction > 0) {
       const seekWhenReady = () => {
-        if (Number.isFinite(audio.duration) && audio.duration > 0) audio.currentTime = audio.duration * seekFraction;
+        if (!isCurrent()) return;
+        const duration = audio.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        try { audio.currentTime = Math.min(duration * seekFraction, Math.max(0, duration - 0.05)); } catch {}
       };
       if (Number.isFinite(audio.duration) && audio.duration > 0) seekWhenReady();
       else audio.addEventListener('loadedmetadata', seekWhenReady, { once: true });
     }
-    audio.onended = () => {
-      if (token !== this._token) return;
-      this._audio = null;
-      this._advanceChunk();
-    };
-    audio.onerror = () => {
-      if (token !== this._token) return;
-      this._skipUnreadable(new Error('The generated audio could not be played.'));
-    };
+
     try {
       await audio.play();
-      if (token !== this._token) { audio.pause(); return; }
+      if (!isCurrent()) {
+        if (this._audio === audio) { try { audio.pause(); } catch {} }
+        return;
+      }
       this._errorStreak = 0;
       this._stalledAt = 0;
       this._chunkStartedAt = 0;
       this._startKeepAlive();
       this._setState('playing');
       this._requestWakeLock();
-    } catch {
-      if (token !== this._token) return;
-      // Keep trying: a later touch resumes the audio session.
-      this._skipUnreadable(new Error('The browser paused audio playback.'));
-    }
-  }
-
-  /* Web Audio playback. Unlike <audio>, an unlocked AudioContext keeps
-     playing after a long async gap, a phone call or a screen lock. */
-  async _playAudioBuffer(entry, token) {
-    const ctx = audioContext();
-    if (!ctx) return false;
-    let buffer = entry.key ? this._decoded.get(entry.key) : null;
-    if (buffer) {
-      this._decoded.delete(entry.key);
-      this._decoded.set(entry.key, buffer);
-    }
-    if (!buffer && entry.bufferPromise) {
-      try { buffer = await entry.bufferPromise; } catch {}
-    }
-    if (!buffer) {
-      try {
-        const blob = entry.blob || await (await fetch(entry.url)).blob();
-        buffer = await decodeAudioBlob(ctx, blob);
-        if (entry.key) this._rememberDecoded(entry.key, buffer);
-      } catch {
-        return false;
-      }
-    }
-    if (token !== this._token) return true;
-    if (ctx.state !== 'running') {
-      try { await ctx.resume(); } catch {}
-    }
-    const seekFraction = this._chunkSeekFraction;
-    this._chunkSeekFraction = null;
-    const offset = seekFraction == null ? 0 : buffer.duration * seekFraction;
-    this._playingKey = entry.key || null;
-    this._audio = null;
-    this._stalledAt = 0;
-    this._chunkStartedAt = 0;
-    this._errorStreak = 0;
-    this._playBufferSource(buffer, offset, token);
-    this._startKeepAlive();
-    this._setState('playing');
-    this._requestWakeLock();
-    return true;
-  }
-
-  _playBufferSource(buffer, offset, token) {
-    const ctx = sharedAudioCtx;
-    if (!ctx) return false;
-    this._stopWebAudio(false);
-    const prefs = getPrefs().tts;
-    if (!this._audioGain) {
-      this._audioGain = ctx.createGain();
-      this._audioGain.connect(ctx.destination);
-    }
-    this._audioGain.gain.value = clampNum(prefs.volume ?? 0.9, 0, 1);
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    this._audioRate = clampNum(prefs.rate, 0.5, 2);
-    src.playbackRate.value = this._audioRate;
-    src.connect(this._audioGain);
-    src.onended = () => {
-      if (token !== this._token) return;
-      const elapsed = Math.max(0, (ctx.currentTime - this._audioStartedAt) * this._audioRate);
-      const remaining = buffer.duration - this._audioOffset;
-      this._audioSource = null;
-      try { src.disconnect(); } catch {}
-      // iOS may end a Web Audio source when an audio interruption occurs.
-      // Do not interpret an early end as a completed sentence: continue the
-      // same decoded clip from the point where the audio clock stopped.
-      if (elapsed + 0.35 < remaining) {
-        const offset = this._audioOffset + elapsed;
-        this._audioOffset = offset;
-        this._stalledAt = Date.now();
-        const resume = () => {
-          if (token !== this._token || !this._wantPlaying || this.state === 'paused') return;
-          if (sharedAudioCtx?.state !== 'running') {
-            this._resumeTimer = setTimeout(resume, 1200);
-            return;
-          }
-          this._stalledAt = 0;
-          this._playBufferSource(buffer, offset, token);
-        };
-        this._resumeTimer = setTimeout(resume, 250);
-        return;
-      }
-      this._audioBuffer = null;
-      this._audioOffset = 0;
-      this._advanceChunk();
-    };
-    this._audioSource = src;
-    this._audioBuffer = buffer;
-    this._audioOffset = Math.max(0, Math.min(offset, Math.max(0, buffer.duration - 0.01)));
-    this._audioStartedAt = ctx.currentTime;
-    try { src.start(0, this._audioOffset); } catch { try { src.start(0); } catch {} }
-    return true;
-  }
-
-  _pauseWebAudio() {
-    const src = this._audioSource;
-    if (!src) return;
-    if (sharedAudioCtx) {
-      this._audioOffset += Math.max(0, sharedAudioCtx.currentTime - this._audioStartedAt) * this._audioRate;
-    }
-    this._stopWebAudio(false);
-  }
-
-  _resumeWebAudio() {
-    const buffer = this._audioBuffer;
-    if (!buffer || !sharedAudioCtx) return false;
-    if (this._audioOffset >= buffer.duration - 0.05) return false;
-    const token = ++this._token;
-    this._stalledAt = 0;
-    this._playBufferSource(buffer, this._audioOffset, token);
-    this._startKeepAlive();
-    this._setState('playing');
-    this._requestWakeLock();
-    return true;
-  }
-
-  _stopWebAudio(clearBuffer = true) {
-    const src = this._audioSource;
-    this._audioSource = null;
-    if (src) {
-      src.onended = null;
-      try { src.stop(); } catch {}
-      try { src.disconnect(); } catch {}
-    }
-    if (clearBuffer) {
-      this._audioBuffer = null;
-      this._audioOffset = 0;
+    } catch (err) {
+      if (!isCurrent()) return;
+      // Keep the element unlocked, but report the stall so the retry logic
+      // can restart this chunk; a later touch also resumes the session.
+      this._audio = null;
+      this._playingUrl = null;
+      this._skipUnreadable(err);
     }
   }
 
@@ -1602,7 +1492,6 @@ export class SpeechEngine {
   }
 
   _setPlaying() {
-    this._audio = null;
     this._setState('playing');
     this._requestWakeLock();
   }
@@ -1653,8 +1542,7 @@ export class SpeechEngine {
     this._pendingAdvance = null;
     this._chunkStartedAt = 0;
     this._playingKey = null;
-    this._upcomingKeys = null;
-    this._stopWebAudio(true);
+    this._playingUrl = null;
     this._stalledAt = 0;
     try { speechSynthesis.cancel(); } catch {}
     if (this._audio) {
@@ -1744,7 +1632,6 @@ export class SpeechEngine {
         const entry = { url: URL.createObjectURL(stored), blob: stored, key, at: Date.now() };
         this._cache.set(key, entry);
         this._trimCache();
-        if (this._upcomingKeys?.has(key)) this._prepareDecoded(entry);
         return entry;
       }
       const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key });
@@ -1752,53 +1639,11 @@ export class SpeechEngine {
       const entry = { url: URL.createObjectURL(blob), blob, key, at: Date.now() };
       this._cache.set(key, entry);
       this._trimCache();
-      if (this._upcomingKeys?.has(key)) this._prepareDecoded(entry);
       return entry;
     })().finally(() => this._inFlight.delete(key));
 
     this._inFlight.set(key, promise);
     return promise;
-  }
-
-  _prepareDecoded(entry) {
-    if (!entry?.blob || !entry.key) return null;
-    if (this._decoded.has(entry.key)) return null;
-    if (entry.bufferPromise) return entry.bufferPromise;
-    const ctx = audioContext();
-    if (!ctx) return null;
-    entry.bufferPromise = decodeAudioBlob(ctx, entry.blob)
-      .then(buffer => {
-        this._rememberDecoded(entry.key, buffer);
-        entry.bufferPromise = null;
-        return buffer;
-      })
-      .catch(() => {
-        entry.bufferPromise = null;
-        return null;
-      });
-    return entry.bufferPromise;
-  }
-
-  /* Decoded audio is float32 and much larger than the WAV it came from, so the
-     map is bounded by bytes as well as by count. */
-  _rememberDecoded(key, buffer) {
-    if (!key || !buffer) return;
-    this._decoded.delete(key);
-    this._decoded.set(key, buffer);
-    this._trimDecoded();
-  }
-
-  _trimDecoded() {
-    const maxBuffers = LEAN ? 2 : DECODED_MAX_BUFFERS;
-    const maxBytes = LEAN ? DECODED_MAX_BYTES / 2 : DECODED_MAX_BYTES;
-    let bytes = 0;
-    for (const value of this._decoded.values()) bytes += (value.length || 0) * 4;
-    while (this._decoded.size > maxBuffers || (bytes > maxBytes && this._decoded.size > 1)) {
-      const oldest = this._decoded.keys().next().value;
-      const dropped = this._decoded.get(oldest);
-      this._decoded.delete(oldest);
-      bytes -= (dropped?.length || 0) * 4;
-    }
   }
 
   _prefetch(sentenceIndex, fromChunk = 0) {
@@ -1814,19 +1659,6 @@ export class SpeechEngine {
       if (this._inFlight.has(key)) { pending++; continue; }
       this._getAudio(chunk, false).catch(() => {});
       pending++;
-    }
-  }
-
-  /* Decode only the clip that is about to play, so a deep look-ahead does not
-     pin tens of megabytes of float audio in memory. */
-  _predecodeAhead(sentenceIndex, fromChunk = 0) {
-    const wanted = LEAN ? 1 : 2;
-    let done = 0;
-    for (const chunk of this._chunkList(sentenceIndex, fromChunk, wanted)) {
-      const entry = this._cache.get(this._cacheKey(chunk));
-      if (!entry?.blob) continue;
-      this._prepareDecoded(entry);
-      if (++done >= wanted) break;
     }
   }
 
@@ -1846,7 +1678,6 @@ export class SpeechEngine {
       // Never drop the clip that is playing right now.
       if (key === this._playingKey || !this._cache.has(key)) continue;
       this._cache.delete(key);
-      this._decoded.delete(key);
       URL.revokeObjectURL(entry.url);
       bytes -= clipBytes(entry.blob);
     }
@@ -1856,7 +1687,6 @@ export class SpeechEngine {
     for (const entry of this._cache.values()) URL.revokeObjectURL(entry.url);
     this._cache.clear();
     this._inFlight.clear();
-    this._decoded.clear();
     this._playingKey = null;
     this._audioUrl = null;
   }

@@ -22,6 +22,7 @@ import {
   $, esc, icon, clamp, formatBytes, downloadBlob,
 } from './util.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
+import { openLibrivox, stopLibrivox } from './librivox.js';
 
 export function renderSettings(app) {
   const view = $('#view');
@@ -345,6 +346,7 @@ function onSettingsClick(app, e) {
     const old = btn.innerHTML;
     btn.innerHTML = `<span class="busy-dot"></span> Playing…`;
     window.lumen?.pauseTTS?.();
+    stopLibrivox();
     const stopProgress = onPiperProgress(p => {
       if (['downloading', 'checking', 'preparing', 'generating'].includes(p.phase)) {
         btn.innerHTML = `<span class="busy-dot"></span> ${piperProgressLabel(p)}`;
@@ -639,6 +641,11 @@ export async function openVoiceModal({ onSaved } = {}) {
       <button class="provider-tab" data-tab="silent" role="tab">${icon('mute')} Silent</button>
       <button class="provider-tab" data-tab="piper" role="tab">${icon('waveform')} Fast Piper <span class="tag">Free</span></button>
     </div>
+    <div class="callout" style="margin:0 0 16px">
+      ${icon('headphones')}
+      <span><strong>Prefer a human narrator?</strong> LibriVox has free volunteer recordings of public-domain books.
+      <button class="btn btn-sm" type="button" data-librivox style="margin-left:6px">Search LibriVox</button></span>
+    </div>
     <div id="voiceTabBody"></div>
     <div class="divider" style="margin:18px 0 14px"></div>
     <div class="slider-line" style="margin-bottom:10px">
@@ -669,6 +676,11 @@ export async function openVoiceModal({ onSaved } = {}) {
     onClose: () => {
       stopPreview();
     },
+  });
+
+  body.querySelector('[data-librivox]')?.addEventListener('click', () => {
+    m.close('librivox');
+    setTimeout(() => openLibrivox(window.lumen?.reader || null), 60);
   });
 
   const tabBody = body.querySelector('#voiceTabBody');
@@ -927,6 +939,7 @@ export async function openVoiceModal({ onSaved } = {}) {
       btn.innerHTML = `<span class="busy-dot"></span> ${text}`;
     });
     try {
+      stopLibrivox();
       await previewSpeech(probe);
     } catch (err) {
       toast(err.message || 'Could not play the sample.', 'err');

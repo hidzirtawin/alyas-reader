@@ -8,6 +8,7 @@ import {
 import { buildReflowable, buildComicBook, isComicFormat } from './renderers.js';
 import { PdfView } from './pdfview.js';
 import { ComicView } from './comicview.js';
+import { openLibrivox, stopLibrivox, librivoxActive } from './librivox.js';
 import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice } from './tts.js';
 import {
   toast, modal, confirmDialog, contextMenu, closeAllModals, shortcutsModal,
@@ -274,6 +275,8 @@ export async function closeReader({ skipReload = false, skipSave = false } = {})
   clearInterval(state.ttsUiTimer);
   state.ttsUiTimer = null;
   state.queueSave?.cancel?.();
+  // LibriVox audio lives in its own mini player, so leaving the reader can
+  // keep the recording going; the mini player stays visible in the library.
   try { closeAllModals(); } catch {}
   try { state.cleanup.forEach(fn => fn()); } catch {}
 
@@ -1726,6 +1729,8 @@ async function startTTS(state, { autoplay = true, start = null, startFraction = 
     toast('Narration is off. Turn it on in Settings → Voice.', 'info');
     return;
   }
+  // Synthesized narration and a LibriVox recording must never overlap.
+  stopLibrivox();
   if (state.mode === 'pdf') {
     const point = start == null && state.resumePoint && (!state.resumePoint.page || state.resumePoint.page === (state.page || 1))
       ? state.resumePoint
@@ -2162,6 +2167,10 @@ function handleDockAction(state, action) {
     updateSpeedLabel();
     return;
   }
+  if (action === 'librivox') {
+    openLibrivox(state);
+    return;
+  }
   if (action === 'settings') {
     openVoiceModal({
       onSaved: () => {
@@ -2330,6 +2339,8 @@ function updateMediaSession(state) {
 }
 
 function clearMediaSession() {
+  // LibriVox runs its own media session while a human recording is loaded.
+  if (librivoxActive()) return;
   if (!('mediaSession' in navigator)) return;
   try {
     navigator.mediaSession.metadata = null;
@@ -3150,6 +3161,7 @@ function openAudiobookDialog(state) {
       else if (p.phase === 'preparing' || p.phase === 'checking') testBtn.innerHTML = `<span class="busy-dot"></span> ${piperProgressLabel(p)}`;
     });
     try {
+      stopLibrivox();
       await previewSpeech({
         ...getPrefs().tts,
         enabled: true,
@@ -3331,6 +3343,7 @@ function openMoreMenu(state) {
     { label: state.mode === 'reflow' ? 'Go to another chapter…' : 'Go to page…', icon: 'list', onSelect: () => openGoTo(state) },
     ...(state.mode !== 'comic' ? [{ label: 'Search in book…', icon: 'search', onSelect: () => openBookSearch(state) }] : []),
     ...(state.mode !== 'comic' ? [{ label: 'Make audiobook chapters…', icon: 'loudhailer', onSelect: () => openAudiobookDialog(state) }] : []),
+    ...(state.mode !== 'comic' ? [{ label: 'LibriVox human narration…', icon: 'headphones', onSelect: () => openLibrivox(state) }] : []),
     {
       label: getSleepTimer() ? `Sleep timer · ${formatSleepRemaining(getSleepTimer().remainingMs)}` : 'Sleep timer…',
       icon: 'moon',

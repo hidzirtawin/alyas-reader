@@ -4,6 +4,7 @@ import { db } from './db.js';
 import { detectFormat, unsupportedMessage, probeFile } from './renderers.js';
 import { getPrefs, savePrefs } from './prefs.js';
 import { openBookDetails } from './details.js';
+import { openLibrivox } from './librivox.js';
 import { downloadBookAudio } from './audioexport.js';
 import {
   toast, modal, contextMenu, confirmDialog, coverBox, coverHTML, formatLabel,
@@ -326,6 +327,7 @@ function openCardMenu(app, book, anchor) {
   const items = [
     { label: progress ? 'Continue reading' : 'Read', icon: 'book', onSelect: () => app.openBook(book.id, targetFromProgress(progress, false)) },
     ...(narration ? [{ label: 'Listen from here', icon: 'loudhailer', onSelect: () => app.openBook(book.id, targetFromProgress(progress, true)) }] : []),
+    ...(!['cbz', 'cbr'].includes(book.format) ? [{ label: 'LibriVox narration…', icon: 'headphones', onSelect: () => openLibrivox({ bookId: book.id, record: book }) }] : []),
     { sep: true },
     { label: 'Book details', icon: 'info', onSelect: () => openBookDetails(app, book) },
     { label: 'Collections…', icon: 'folder', onSelect: () => openCollections(app, book) },

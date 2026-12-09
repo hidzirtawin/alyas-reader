@@ -109,7 +109,7 @@ const GROUPS = [
         name: 'LibriVox',
         url: 'https://librivox.org',
         host: 'librivox.org',
-        desc: 'Volunteer-read public-domain audiobooks, free to download.',
+        desc: 'Volunteer-read public-domain audiobooks, free to download. Also searchable in the reader from the Listen dock or More menu.',
       },
       {
         name: 'Audible',

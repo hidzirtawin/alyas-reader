@@ -48,11 +48,13 @@ const SECURITY_HEADERS = {
     "script-src 'self' 'wasm-unsafe-eval'",
     "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
+    // Covers and narration audio come from the Internet Archive.
+    "img-src 'self' data: blob: https://archive.org https://*.archive.org",
     "font-src 'self'",
-    "media-src 'self' blob:",
-    // Voice models and voice tensors are fetched once from Hugging Face.
-    "connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co",
+    "media-src 'self' blob: https://archive.org https://*.archive.org",
+    // Voice models and voice tensors are fetched once from Hugging Face;
+    // LibriVox search and catalogue lookups go to archive.org.
+    "connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://archive.org https://*.archive.org",
     "frame-src https://voice-generator.com",
     "object-src 'none'",
     "base-uri 'none'",

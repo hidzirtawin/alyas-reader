@@ -30,7 +30,8 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 - **Cleaner narration** — page numbers, folios, rules, bare links and ISBN lines are skipped instead of being read aloud or sent to voice generation.
 - **Voice-Generator option** — open its EPUB-to-Audio page inside Alya’s Reader and close it to return. It is a third-party service: EPUB text is sent to its hosted TTS service, and PDFs are uploaded for extraction. A privacy notice appears before opening it.
 - **Silent reading** — switch narration off entirely in Settings or the voice picker. The reader becomes text-only and the Listen controls disappear.
-- **Listen along** — sentence-by-sentence playback with current-word highlighting, auto-scroll, previous/next sentence, fine-grained speed control, and a whole-book seek bar with estimated elapsed/total time. The voice engine warms in the background and opening sentences are pre-generated to reduce startup delay and gaps. Fast voices are recommended on phones.
+- **Listen along** — sentence-by-sentence playback with current-word highlighting, auto-scroll, previous/next sentence, fine-grained speed control, and a whole-book seek bar with estimated elapsed/total time. Narration runs as one continuous book-wide queue, so chapter changes never reload the engine or stop the audio. On larger devices the voice engine warms in the background and opening sentences are pre-generated; phones wait until you tap Listen so the 60 MB model does not weigh down the reader. Fast voices are recommended on phones.
+- **LibriVox human narration** — search free volunteer recordings of public-domain books from the Listen dock, reader menu or voice settings. Play individual sections or let them run on, keep listening in a mini player, and resume the last section and position for each book. Only the title and author you search are sent to archive.org; the audio streams from archive.org and is never uploaded.
 - **Make audiobook chapters** — choose a whole book or one chapter/page, then create a zip of **MP3 chapter files** with an `m3u` playlist and metadata. Preview a fast Piper voice before exporting. For a one-click single-file export, use **Download audio** from the library card menu, book details or reader menu. That full-book MP3 is saved on-device as chapters are encoded, resumes after a reload and downloads from disk rather than memory. Comic pages are images, so narration is unavailable there.
 - **Languages** — books are detected automatically (script and stop-word analysis, plus EPUB/ODT/FB2 metadata). Non-English books use a matching Piper voice when one is available, and hyphenation follows the book’s language.
 - **Dictionary** — select a word and tap **Define**, or double-click it. A public-domain Webster’s 1913 dictionary is stored offline; other languages also get a Wiktionary link.
@@ -46,7 +47,7 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 - **Refresh-safe** — uploaded books, settings, positions, bookmarks and highlights live in IndexedDB. Files that were mid-import when the page refreshed are kept and the import resumes automatically on the next load.
 - **Library backup** — download one zip containing every book file, cover, reading position, bookmark and note; restore it on this or another device. A lightweight notes-only export is also available.
 - **Collections** — group books from the book menu, then filter the library with collection chips.
-- **Interruption recovery** — if the browser reloads or interrupts playback, Alya’s Reader reopens the same book and chapter and resumes narration automatically where the browser allows it. Narration uses Web Audio, so iOS keeps playing through the lock screen and the ring/silent switch, survives phone calls, and starts again as soon as you touch the page. A stalled or failed voice generation is retried automatically instead of ending the session. After a reload, narration automatically resumes at the exact saved sentence and position. If the browser still requires a user gesture for audio, a banner appears and **any tap anywhere on the page** starts narration—there is no need to aim for the Play button.
+- **Interruption recovery** — if the browser reloads or interrupts playback, Alya’s Reader reopens the same book and chapter and resumes narration automatically where the browser allows it. Narration plays through one native audio element with a small look-ahead queue, so iOS keeps the session through the lock screen and the ring/silent switch, survives phone calls, and starts again as soon as you touch the page. A stalled or failed voice generation is retried automatically instead of ending the session. After a reload, narration automatically resumes at the exact saved sentence and position. If the browser still requires a user gesture for audio, a banner appears and **any tap anywhere on the page** starts narration—there is no need to aim for the Play button.
 - **Keyboard-first** — see shortcuts below.
 
 ## Narration
@@ -62,9 +63,21 @@ Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in
 - Adjustable 0.5×–2× speed and a **pause-between-sentences** control
 - A live **download progress bar** (percent and megabytes) in the voice picker and the reading dock
 - The selected voice appears in a chip in the reader header; tap it to change voices
-- The first three sentences of a book are generated when the book opens, so the first Listen tap starts quickly
+- On larger devices the first sentences of a book are generated when the book opens, so the first Listen tap starts quickly; phones load the voice only when Listen is pressed
 
-The default voice is **Amy** (US English). Its model downloads once in the background and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Models range from about 28 MB to 70 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
+The default voice is **Amy** (US English). Its model downloads once and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Models range from about 28 MB to 70 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
+
+### LibriVox — free human narration
+
+Public-domain classics often have a volunteer recording on [LibriVox](https://librivox.org). Open the **LibriVox** headphones button in the Listen dock, choose **LibriVox human narration…** from the reader’s More menu, or use **Search LibriVox** in the voice picker. The panel searches the LibriVox collection on the Internet Archive using the book’s title and author.
+
+- Choose from the matching versions (different volunteer readings), then play any section.
+- Sections play continuously through one audio element; closing the panel keeps them going in a mini player above the reader.
+- Playback speed, previous/next section and seeking work like a normal audiobook player, and the lock-screen controls follow along.
+- The last recording and listening position are remembered for each book, so the panel offers **Resume** next time.
+- Starting synthesized narration stops the LibriVox recording, and starting a recording stops synthesis; they never play over each other.
+
+Search terms are sent to archive.org only when you search, and audio streams from archive.org. A LibriVox recording is a human performance and is not synchronised word-for-word with the page; the sentence highlight is only used by the synthesized voices.
 
 ### Voice-Generator (optional third-party service)
 

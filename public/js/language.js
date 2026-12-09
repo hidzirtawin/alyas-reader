@@ -4,26 +4,51 @@
    lightweight — it runs locally and needs no model download. */
 
 const SCRIPTS = [
-  [/[\u3040-\u30FF]/, 'ja'],
-  [/[\uAC00-\uD7AF]/, 'ko'],
-  [/[\u4E00-\u9FFF]/, 'zh'],
-  [/[\u0400-\u04FF]/, 'ru'],
-  [/[\u0370-\u03FF]/, 'el'],
-  [/[\u0600-\u06FF]/, 'ar'],
-  [/[\u0590-\u05FF]/, 'he'],
-  [/[\u0900-\u097F]/, 'hi'],
-  [/[\u0980-\u09FF]/, 'bn'],
-  [/[\u0A00-\u0A7F]/, 'pa'],
-  [/[\u0A80-\u0AFF]/, 'gu'],
-  [/[\u0B80-\u0BFF]/, 'ta'],
-  [/[\u0C00-\u0C7F]/, 'te'],
-  [/[\u0C80-\u0CFF]/, 'kn'],
-  [/[\u0D00-\u0D7F]/, 'ml'],
-  [/[\u0E00-\u0E7F]/, 'th'],
-  [/[\u10A0-\u10FF]/, 'ka'],
-  [/[\u0530-\u058F]/, 'hy'],
-  [/[\u1200-\u137F]/, 'am'],
+  [/[\u3040-\u30FF]/g, 'ja'],
+  [/[\uAC00-\uD7AF]/g, 'ko'],
+  [/[\u4E00-\u9FFF]/g, 'zh'],
+  [/[\u0400-\u04FF]/g, 'ru'],
+  [/[\u0370-\u03FF]/g, 'el'],
+  [/[\u0600-\u06FF]/g, 'ar'],
+  [/[\u0590-\u05FF]/g, 'he'],
+  [/[\u0900-\u097F]/g, 'hi'],
+  [/[\u0980-\u09FF]/g, 'bn'],
+  [/[\u0A00-\u0A7F]/g, 'pa'],
+  [/[\u0A80-\u0AFF]/g, 'gu'],
+  [/[\u0B80-\u0BFF]/g, 'ta'],
+  [/[\u0C00-\u0C7F]/g, 'te'],
+  [/[\u0C80-\u0CFF]/g, 'kn'],
+  [/[\u0D00-\u0D7F]/g, 'ml'],
+  [/[\u0E00-\u0E7F]/g, 'th'],
+  [/[\u10A0-\u10FF]/g, 'ka'],
+  [/[\u0530-\u058F]/g, 'hy'],
+  [/[\u1200-\u137F]/g, 'am'],
 ];
+
+/* Languages that share a writing system. When the book metadata names one of
+   these, keep it instead of collapsing every Cyrillic book to Russian or every
+   Arabic-script book to Arabic. */
+const SCRIPT_LANGUAGES = {
+  ja: ['ja'],
+  ko: ['ko'],
+  zh: ['zh', 'ja'],
+  ru: ['ru', 'uk', 'be', 'bg', 'sr', 'mk', 'kk', 'ky', 'tg', 'mn'],
+  el: ['el'],
+  ar: ['ar', 'fa', 'ur', 'ps', 'ku', 'sd', 'ug'],
+  he: ['he', 'yi'],
+  hi: ['hi', 'mr', 'ne', 'sa'],
+  bn: ['bn', 'as'],
+  pa: ['pa'],
+  gu: ['gu'],
+  ta: ['ta'],
+  te: ['te'],
+  kn: ['kn'],
+  ml: ['ml'],
+  th: ['th'],
+  ka: ['ka'],
+  hy: ['hy'],
+  am: ['am'],
+};
 
 const STOPWORDS = {
   en: ['the', 'and', 'of', 'to', 'in', 'that', 'he', 'she', 'was', 'with', 'for', 'his', 'her', 'not', 'you', 'but', 'they', 'this'],
@@ -68,10 +93,16 @@ export function detectLanguage(text = '', hint = '') {
   const sample = String(text || '').slice(0, 30000);
   if (!sample.trim()) return hinted || 'en';
 
-  // Writing systems are the strongest signal.
+  // Writing systems are the strongest signal. Requiring a share of the
+  // non-space characters stops a few foreign names or a short quotation from
+  // overriding an otherwise English book.
+  const visible = sample.replace(/\s+/g, '').length || 1;
   for (const [re, code] of SCRIPTS) {
     const matches = sample.match(re);
-    if (matches && matches.length >= 3) {
+    if (matches && matches.length >= 3 && matches.length / visible >= 0.1) {
+      // A specific metadata language for this script is more useful than the
+      // script default (Ukrainian vs Russian, Persian vs Arabic).
+      if (hinted && hinted !== code && (SCRIPT_LANGUAGES[code] || []).includes(hinted)) return hinted;
       // Japanese uses kana plus Han; kana wins because it is checked first.
       return code;
     }

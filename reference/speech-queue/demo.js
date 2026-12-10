@@ -50,7 +50,6 @@ const queue = new SpeechQueue({
   cache,
   chunkChars: 180,
   lookahead: 7,
-  resumeKey: 'speech-queue-demo-v1',
   autoResumeOnGesture: true,
   onResume({ index, total }) {
     status.textContent = `resumed at ${index + 1} / ${total}`;
@@ -91,6 +90,5 @@ document.getElementById('rate').oninput = event => {
   rateOut.textContent = `${rate.toFixed(2).replace(/0$/, '')}×`;
 };
 
-const autoResume = document.getElementById('autoresume')?.checked ?? true;
-queue.load(text.value, { autoplay: autoResume, resumeKey: 'speech-queue-demo-v1' });
+queue.load(text.value);
 window.queue = queue;

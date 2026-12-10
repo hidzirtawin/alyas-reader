@@ -100,6 +100,19 @@ function defaultStorage() {
   }
 }
 
+/* A stable key derived from the article text, so auto-resume works with no
+   configuration. Pass an explicit resumeKey if the text is dynamic. */
+function deriveResumeKey(input) {
+  const text = Array.isArray(input) ? input.join('\n') : String(input || '');
+  const sample = text.length > 8000 ? text.slice(0, 4000) + text.slice(-4000) : text;
+  let hash = 2166136261;
+  for (let i = 0; i < sample.length; i++) {
+    hash ^= sample.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `speech-queue:v1:${text.length}:${(hash >>> 0).toString(36)}`;
+}
+
 
 export class SpeechQueue {
   constructor({
@@ -147,6 +160,7 @@ export class SpeechQueue {
     this.maxRetries = Math.max(0, Number(maxRetries) || 0);
     this.mediaSessionInfo = mediaSession;
     this.resumeKey = resumeKey;
+    this._explicitResumeKey = !!resumeKey;
     this.resume = resume !== false;
     this.autoResumeOnGesture = autoResumeOnGesture !== false;
     this.storage = storage || defaultStorage();
@@ -222,9 +236,15 @@ export class SpeechQueue {
     return audio;
   }
 
-  load(input, { start = null, autoplay = false, resumeKey = null, resume = null } = {}) {
+  load(input, { start = null, autoplay, resumeKey = null, resume = null } = {}) {
     this.stop({ reset: true, silent: true });
-    if (resumeKey != null) this.resumeKey = String(resumeKey);
+    const explicitKey = resumeKey != null ? String(resumeKey) : '';
+    if (resumeKey != null) {
+      this.resumeKey = explicitKey;
+      this._explicitResumeKey = !!explicitKey;
+    }
+    if (!this._explicitResumeKey) this.resumeKey = deriveResumeKey(input);
+    if (resume === false) this._clearResume();
     const useResume = resume == null ? this.resume : resume !== false;
     const saved = start == null && useResume ? this._readResume() : null;
     const { sentences, segments } = buildSegments(input, { chunkChars: this.chunkChars });
@@ -252,7 +272,11 @@ export class SpeechQueue {
         });
       } catch {}
     }
-    if (autoplay && segments.length) this.play();
+    // Automatic resume: only a saved position starts playback by itself.
+    // First visits stay idle; pass autoplay:true to start anyway.
+    const shouldPlay = autoplay === undefined ? !!saved : !!autoplay;
+    if (shouldPlay && segments.length) this.play();
+    return { resumed: !!saved, index: this.index, total: segments.length };
   }
 
   play() {
@@ -567,7 +591,7 @@ export class SpeechQueue {
 
   _saveResume(force = false) {
     const key = this.resumeKey;
-    if (!key || !this.storage || !this.segments.length) return;
+    if (!this.resume || !key || !this.storage || !this.segments.length) return;
     const now = Date.now();
     if (!force && now - this._lastSave < this.saveIntervalMs) return;
     const audio = this.audio;

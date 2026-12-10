@@ -21,7 +21,7 @@
 </head>
 <body>
 <h1>SpeechQueue demo</h1>
-<p>This uses a fake tone generator, so you can test the queue, look-ahead, pause, seek and autoplay recovery without any TTS service.</p>
+<p>This uses a fake tone generator, so you can test the queue, look-ahead, pause, seek and autoplay recovery without any TTS service. Play part of the article, then reload the page — it will resume automatically at the saved position.</p>
 <textarea id="text">The morning train was late, so she walked to the end of the platform and watched the light change over the rooftops.
 
 A newspaper flapped against the railing. Somewhere below, a porter called out a station name she did not recognise.
@@ -37,7 +37,6 @@ When the train finally arrived, it was almost empty. She chose a window seat, pu
   <button id="next">Next</button>
   <button id="stop">Stop</button>
   <label>Rate <input id="rate" type="range" min="0.5" max="2" step="0.05" value="1"></label>
-  <label><input id="autoresume" type="checkbox" checked> Auto-resume on reload</label>
   <span id="rateOut">1×</span>
 </div>
 <div id="banner">Autoplay was blocked. <button id="resume">Tap to resume</button></div>

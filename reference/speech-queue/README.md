@@ -132,7 +132,7 @@ const queue = new SpeechQueue({
   loadTimeoutMs = 60000,
   maxRetries = 2,
   mediaSession = null, // { title, artist, album, artwork } or ({ index, total }) => ...
-  resumeKey = '',      // stable id for the article, e.g. article:123 or its URL
+  resumeKey = '',      // optional; auto-derived from the article text when omitted
   resume = true,       // restore the saved chunk on load()
   autoResumeOnGesture = true, // after a blocked play, resume on the next tap/key
   storage = null,      // localStorage by default; pass sessionStorage or a custom adapter
@@ -143,7 +143,7 @@ const queue = new SpeechQueue({
 
 Methods:
 
-- `load(text | sentences[], { start = 0, autoplay = false })`
+- `load(text | sentences[], { start = null, autoplay, resume, resumeKey })` — returns `{ resumed, index, total }`
 - `play()`, `pause()`, `toggle()`
 - `next()`, `prev()`
 - `seek(index, fraction = 0)`
@@ -162,17 +162,31 @@ Callbacks:
 
 ## Auto-resume
 
-Autoresume works on three levels:
+Autoresume works automatically, with no checkbox and no required key:
 
-1. **Reload / return later** — give the article a stable `resumeKey`. The queue
-   saves `{ index, fraction, time }` while playing, when paused, on `stop`,
-   and on `pagehide`. Call `load()` with the same key and it restores the
-   chunk and position.
+1. **Reload / return later** — the queue saves `{ index, fraction, time }`
+   while playing, when paused, on `stop`, and on `pagehide`. On `load()` it
+   restores the chunk and position.
+
+   If no `resumeKey` is supplied, one is derived from the article text, so a
+   normal article reader needs no extra setup:
+
+   ```js
+   const result = queue.load(articleText);
+   // result.resumed === true when a saved position was found.
+   // It starts playing automatically only when it is resuming.
+   ```
+
+   First visits stay idle. To auto-play a first visit too, pass
+   `autoplay: true`. To start over intentionally, pass `resume: false`.
+
+   For dynamic article text or to share a key with your own storage, pass an
+   explicit key:
 
    ```js
    queue.load(articleText, {
-     resumeKey: `article:${article.id}`,
-     autoplay: true,       // try to continue right away
+     resumeKey: `article:${article.id}:v${article.updatedAt}`,
+     autoplay: true,
    });
    ```
 
@@ -190,9 +204,9 @@ Autoresume works on three levels:
    queue was blocked it tries `play()` again and re-arms the gesture fallback
    if the browser still refuses.
 
-The queue never stores the article text, only the position. Use a key that
-changes when the article content or voice changes, or include a version in the
-key:
+The queue never stores the article text, only the position. The automatic key
+is a hash of the text, so edited articles naturally get a fresh position. If
+you pass an explicit key, include a version when the content or voice changes:
 
 ```js
 resumeKey: `article:${article.id}:v${article.updatedAt}:${voice}`

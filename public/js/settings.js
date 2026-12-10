@@ -3,7 +3,6 @@
 const BUILD = document.querySelector('meta[name="app-build"]')?.content || '1.0';
 
 import { db } from './db.js';
-import { clearAudioExports } from './audioexport.js';
 import { clearNarrationCache, narrationCacheStats } from './audiocache.js';
 import {
   getPrefs, savePrefs, setReaderPrefs, FONTS, THEMES, DEFAULT_READER, DYSLEXIA_READER,
@@ -389,7 +388,6 @@ function onSettingsClick(app, e) {
       confirmLabel: 'Delete everything',
     }).then(async ok => {
       if (!ok) return;
-      await clearAudioExports();
       await clearNarrationCache();
       await db.clearAll();
       app.bookmarks = [];
@@ -631,7 +629,7 @@ export async function openVoiceModal({ onSaved } = {}) {
   await loadPiperCatalog().catch(() => {});
 
   const original = getPrefs().tts;
-  const draft = { ...original };
+  const draft = { ...original, cast: { ...(original.cast || {}) } };
   let tab = draft.enabled ? draft.provider : 'silent';
   if (tab !== 'silent') tab = 'piper';
 
@@ -788,6 +786,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         <div class="voice-list" id="piperList" style="max-height:270px;margin-top:8px"></div>
       </div>
       <div id="piperSpeakerWrap"></div>
+      <div id="castPanel"></div>
       <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Speed</span><input class="range" id="vmRate" type="range" min="0.5" max="2" step="0.05" value="${draft.rate}"><output id="vmRateOut">${draft.rate.toFixed(2)}×</output></div>
       <div style="margin-top:14px"><button class="btn btn-sm" data-preview>${icon('loudhailer')} Download &amp; preview</button></div>
       <div class="voice-progress" id="voiceProgress" hidden>
@@ -828,7 +827,74 @@ export async function openVoiceModal({ onSaved } = {}) {
       </button>`).join('')}
     `).join('');
     renderPiperSpeaker();
+    renderCastPanel();
     updatePiperNote();
+  }
+
+  function renderCastPanel() {
+    const wrap = tabBody.querySelector('#castPanel');
+    if (!wrap) return;
+    const v = piperVoiceById(draft.piperVoice);
+    if (!v || v.num_speakers <= 1) {
+      wrap.innerHTML = `<div class="cast-hint">${icon('headphones')} Choose <strong>LibriVox Medium</strong> or <strong>Studio</strong> to use a second voice for quoted dialogue.</div>`;
+      return;
+    }
+    const entries = Object.entries(v.speaker_id_map || {}).sort((a, b) => Number(a[1]) - Number(b[1]));
+    const list = entries.length ? entries : Array.from({ length: v.num_speakers }, (_, i) => [`Speaker ${i}`, i]);
+    const label = raw => {
+      const text = String(raw);
+      return /^p?\d+$/i.test(text)
+        ? `Voice ${text.replace(/^p/i, '')}`
+        : text.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    };
+    const narrator = Number(draft.piperSpeaker) || 0;
+    let dialogue = Number(draft.cast?.dialogueSpeaker);
+    if (!Number.isFinite(dialogue)) dialogue = list.find(([, id]) => Number(id) !== narrator)?.[1] ?? narrator;
+    const enabled = draft.cast?.enabled === true && draft.cast.voiceId === draft.piperVoice;
+    if (draft.cast) draft.cast.enabled = enabled;
+    wrap.innerHTML = `<div class="cast-panel">
+      <label class="switch">
+        <input type="checkbox" id="vmCast" ${enabled ? 'checked' : ''}>
+        <span class="track"></span><span class="switch-label">Use a second voice for quoted dialogue</span>
+      </label>
+      <div id="castControls" ${enabled ? '' : 'hidden'}>
+        <label class="cast-label">Dialogue speaker
+          <select class="select" id="vmCastSpeaker">
+            ${list.map(([name, id]) => `<option value="${Number(id)}" ${Number(id) === dialogue ? 'selected' : ''}>${esc(label(name))}</option>`).join('')}
+          </select>
+        </label>
+        <button type="button" class="btn btn-sm" data-preview-dialogue>${icon('loudhailer')} Preview dialogue</button>
+        <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker. Quoted sentences use this one.</p>
+      </div>
+    </div>`;
+    const toggle = wrap.querySelector('#vmCast');
+    const controls = wrap.querySelector('#castControls');
+    const select = wrap.querySelector('#vmCastSpeaker');
+    const remember = () => {
+      draft.cast = {
+        ...(draft.cast || {}),
+        enabled: !!toggle.checked,
+        voiceId: draft.piperVoice,
+        narratorSpeaker: Number(draft.piperSpeaker) || 0,
+        dialogueSpeaker: Number(select.value),
+      };
+    };
+    toggle.onchange = () => {
+      remember();
+      controls.hidden = !toggle.checked;
+    };
+    select.onchange = remember;
+    wrap.querySelector('[data-preview-dialogue]').onclick = event => {
+      const button = event.currentTarget;
+      testVoice(button, {
+        ...draft,
+        enabled: true,
+        provider: 'piper',
+        piperVoice: draft.piperVoice,
+        piperSpeaker: Number(select.value),
+        cast: { ...(draft.cast || {}), enabled: false },
+      });
+    };
   }
 
   function renderPiperSpeaker() {
@@ -932,10 +998,10 @@ export async function openVoiceModal({ onSaved } = {}) {
     });
   }
 
-  async function testVoice(btn) {
-    const probe = { ...draft, enabled: true, provider: tab === 'silent' ? original.provider || 'piper' : tab };
+  async function testVoice(btn, override = null) {
+    const probe = override || { ...draft, enabled: true, provider: tab === 'silent' ? original.provider || 'piper' : tab };
     if (probe.provider === 'piper' && !probe.piperVoice) probe.piperVoice = 'en_US-amy-low';
-    if (probe.provider === 'piper') probe.piperSpeaker = draft.piperSpeaker || 0;
+    if (probe.provider === 'piper' && !override) probe.piperSpeaker = draft.piperSpeaker || 0;
     btn.disabled = true;
     const old = btn.innerHTML;
     btn.innerHTML = tab === 'piper' ? '<span class="busy-dot"></span> Loading voice…' : '<span class="busy-dot"></span> Generating voice…';
@@ -1018,7 +1084,27 @@ export async function openVoiceModal({ onSaved } = {}) {
   foot.querySelector('[data-save]').onclick = () => {
     draft.enabled = tab !== 'silent';
     draft.provider = tab === 'silent' ? (original.provider || 'piper') : tab;
-    if (tab === 'piper') draft.piperSpeaker = draft.piperSpeaker || 0;
+    if (tab === 'piper') {
+      draft.piperSpeaker = draft.piperSpeaker || 0;
+      const voice = piperVoiceById(draft.piperVoice);
+      const castOn = draft.cast?.enabled === true
+        && draft.cast.voiceId === draft.piperVoice
+        && voice?.num_speakers > 1;
+      let dialogue = Number(draft.cast?.dialogueSpeaker);
+      if (!Number.isFinite(dialogue) || dialogue === Number(draft.piperSpeaker)) {
+        const other = Object.values(voice?.speaker_id_map || {})
+          .find(id => Number(id) !== Number(draft.piperSpeaker));
+        dialogue = other != null ? Number(other) : 0;
+      }
+      draft.cast = {
+        enabled: castOn,
+        voiceId: draft.piperVoice,
+        narratorSpeaker: Number(draft.piperSpeaker) || 0,
+        dialogueSpeaker: dialogue,
+      };
+    } else {
+      draft.cast = { ...(draft.cast || {}), enabled: false };
+    }
     savePrefs({ tts: draft });
     stopPreview();
     m.close('save');

@@ -5,7 +5,6 @@ import { detectFormat, unsupportedMessage, probeFile } from './renderers.js';
 import { getPrefs, savePrefs } from './prefs.js';
 import { openBookDetails } from './details.js';
 import { openLibrivox } from './librivox.js';
-import { downloadBookAudio } from './audioexport.js';
 import {
   toast, modal, contextMenu, confirmDialog, coverBox, coverHTML, formatLabel,
 } from './ui.js';
@@ -122,16 +121,15 @@ function heroMarkup(app, { book, progress }) {
   const narration = getPrefs().tts.enabled && !['cbz', 'cbr'].includes(book.format);
   const wash = book.cover ? ` style="background-image:url('${esc(book.cover)}')"` : '';
   return `
-    <section class="hero" aria-label="Audiobook actions">
+    <section class="hero" aria-label="Book actions">
       ${book.cover ? `<div class="hero-wash"${wash}></div>` : ''}
       <div class="hero-cover">${coverBox(book)}</div>
       <div class="hero-body">
-        <div class="hero-kicker">${icon(started ? 'clock' : 'loudhailer')} ${started ? 'Continue listening' : 'Ready to make audio'}</div>
+        <div class="hero-kicker">${icon(started ? 'clock' : 'book')} ${started ? 'Continue reading' : 'Ready to read'}</div>
         <h2 class="hero-title">${esc(book.title || 'Untitled')}</h2>
         <p class="hero-author">${esc(book.author || 'Unknown author')}</p>
         ${started ? `<div class="hero-meter"><div class="bar"><i style="width:${percent}%"></i></div><span>${percent}% complete</span></div>` : ''}
         <div class="hero-actions">
-          ${!['cbz', 'cbr'].includes(book.format) ? `<button class="btn btn-primary" data-hero-audio>${icon('download')} Download MP3</button>` : ''}
           ${narration ? `<button class="btn" data-hero-listen>${icon('loudhailer')} Listen</button>` : ''}
           <button class="btn btn-quiet" data-hero-open>${icon('book')} ${started ? 'Continue reading' : 'Read'}</button>
         </div>
@@ -167,7 +165,7 @@ function cardMarkup(app, book, i) {
 function addTileMarkup() {
   return `
     <article class="book-card add-tile">
-      <button class="book-cover" data-add aria-label="Add files to make an audiobook">
+      <button class="book-cover" data-add aria-label="Add book files">
         <span class="add-tile-inner">
           <span class="plus-ring">${icon('plus')}</span>
           <strong>Add files</strong>
@@ -175,8 +173,8 @@ function addTileMarkup() {
         </span>
       </button>
       <div class="book-info">
-        <div class="book-title" style="color:var(--ink-3);font-weight:500">Make an audiobook</div>
-        <div class="book-author">Upload files · export one MP3</div>
+        <div class="book-title" style="color:var(--ink-3);font-weight:500">Add a book</div>
+        <div class="book-author">EPUB · PDF · DOCX and more</div>
       </div>
     </article>`;
 }
@@ -185,10 +183,10 @@ function emptyStateMarkup() {
   return `
     <section class="empty-hero">
       <div class="empty-copy">
-        <div class="eyebrow">Private audiobook studio</div>
-        <p>Turn your own EPUB, PDF, Word, ODT, RTF, HTML, FB2, Markdown or text files into a single MP3 audiobook. Fast voices run on this device by default. You can also open Voice-Generator here as an optional outside tool.</p>
+        <div class="eyebrow">Your private reading room</div>
+        <p>Read any EPUB, PDF, Word, ODT, RTF, HTML, FB2, Markdown or text file in a calm, private place. Listen with free offline Piper voices, or stream a LibriVox human recording. Voice-Generator is available as an optional outside tool.</p>
         <div class="empty-actions">
-          <button class="btn btn-primary" data-add>${icon('download')} Add files to make an MP3</button>
+          <button class="btn btn-primary" data-add>${icon('plus')} Add your files</button>
           <button class="btn" data-voice-generator>${icon('sparkles')} Use Voice-Generator</button>
           <button class="btn" data-free-books>${icon('book')} Free books</button>
           <button class="btn btn-quiet" data-demo-shortcuts>${icon('keyboard')} Shortcuts</button>
@@ -203,17 +201,17 @@ function emptyStateMarkup() {
         <div class="art-book">
           <div class="art-kicker">Alya’s Reader</div>
           <div>
-            <div class="art-title">Your next<br>audiobook.</div>
-            <div class="art-author">Made on this device</div>
+            <div class="art-title">Your next<br>good read.</div>
+            <div class="art-author">On this device</div>
           </div>
         </div>
         <div class="art-wave"><i></i><i></i><i></i><i></i><i></i><i></i></div>
       </div>
     </section>
     <div class="feature-strip">
-      <div class="feature"><div class="fi">${icon('download')}</div><div><strong>One whole-book MP3</strong><p>Download a single audiobook file, or make a chapter ZIP with a playlist.</p></div></div>
-      <div class="feature"><div class="fi">${icon('volume')}</div><div><strong>Fast local voices</strong><p>26 low-latency Piper voices create audio offline. Progress survives a reload.</p></div></div>
-      <div class="feature"><div class="fi">${icon('shield')}</div><div><strong>Private by default</strong><p>Local Piper stays on-device; Voice-Generator is optional and clearly labeled.</p></div></div>
+      <div class="feature"><div class="fi">${icon('loudhailer')}</div><div><strong>Listen with Piper</strong><p>Free offline neural narration, with a second voice for dialogue on the LibriVox voices.</p></div></div>
+      <div class="feature"><div class="fi">${icon('headphones')}</div><div><strong>LibriVox narration</strong><p>Stream volunteer human recordings for public-domain books.</p></div></div>
+      <div class="feature"><div class="fi">${icon('shield')}</div><div><strong>Private by default</strong><p>Your books, notes and narration stay on this device.</p></div></div>
     </div>`;
 }
 
@@ -248,11 +246,6 @@ function onLibraryClick(app, e) {
   }
   if (e.target.closest('[data-demo-shortcuts]')) {
     app.showShortcuts?.();
-    return;
-  }
-  if (e.target.closest('[data-hero-audio]')) {
-    const recent = pickRecent(app);
-    if (recent) downloadBookAudio(recent.book);
     return;
   }
   if (e.target.closest('[data-hero-open]') || e.target.closest('[data-hero-listen]')) {
@@ -331,8 +324,6 @@ function openCardMenu(app, book, anchor) {
     { sep: true },
     { label: 'Book details', icon: 'info', onSelect: () => openBookDetails(app, book) },
     { label: 'Collections…', icon: 'folder', onSelect: () => openCollections(app, book) },
-    ...(!['cbz', 'cbr'].includes(book.format) ? [{ label: 'Make audiobook chapters…', icon: 'loudhailer', onSelect: () => app.openBook(book.id, { audiobook: true }) }] : []),
-    ...(!['cbz', 'cbr'].includes(book.format) ? [{ label: 'Download audio', icon: 'download', onSelect: () => downloadBookAudio(book) }] : []),
     { sep: true },
     {
       label: 'Remove from library', icon: 'trash', danger: true, onSelect: async () => {

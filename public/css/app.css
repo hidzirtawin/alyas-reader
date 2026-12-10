@@ -2148,3 +2148,22 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
   .lv-player-row { flex-wrap: wrap; }
   .lv-seek { order: 2; flex: 1 1 100%; }
 }
+
+/* Two-voice cast panel in the voice modal */
+.cast-panel {
+  display: grid; gap: 9px; margin-top: 14px; padding: 11px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2);
+}
+.cast-panel .switch { margin: 0; }
+.cast-panel .cast-label {
+  display: grid; gap: 5px; font-size: 10px; font-weight: 600;
+  letter-spacing: .03em; text-transform: uppercase; color: var(--ink-3);
+}
+.cast-panel .cast-label .select { text-transform: none; letter-spacing: normal; font-weight: 400; height: 34px; }
+.cast-panel [data-preview-dialogue] { justify-self: start; }
+.cast-hint {
+  display: flex; align-items: flex-start; gap: 7px; margin-top: 12px;
+  padding: 10px 12px; border-radius: 10px; background: var(--surface-2);
+  font-size: 10.5px; line-height: 1.5; color: var(--ink-3);
+}
+.cast-hint svg { width: 14px; height: 14px; flex: none; color: var(--accent); margin-top: 1px; }

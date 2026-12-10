@@ -55,6 +55,7 @@ const DEFAULTS = {
     autoLanguageVoice: true,
     highlight: true,
     sentencePause: 0.15,
+    cast: { enabled: false, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1 },
   },
 };
 
@@ -96,6 +97,12 @@ function load() {
     autoLanguageVoice: old.autoLanguageVoice !== false,
     highlight: old.highlight !== false,
     sentencePause: Number.isFinite(Number(old.sentencePause)) ? Number(old.sentencePause) : 0.15,
+    cast: old.cast && typeof old.cast === 'object' ? {
+      enabled: old.cast.enabled === true,
+      voiceId: typeof old.cast.voiceId === 'string' ? old.cast.voiceId : '',
+      narratorSpeaker: Number.isFinite(Number(old.cast.narratorSpeaker)) ? Number(old.cast.narratorSpeaker) : 0,
+      dialogueSpeaker: Number.isFinite(Number(old.cast.dialogueSpeaker)) ? Number(old.cast.dialogueSpeaker) : 1,
+    } : { enabled: false, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1 },
   };
   return merged;
 }

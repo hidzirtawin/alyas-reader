@@ -4,14 +4,12 @@ import { db } from './db.js';
 import { getPrefs } from './prefs.js';
 import { modal, confirmDialog, toast, coverBox, formatLabel } from './ui.js';
 import { formatDate, formatRelative } from './util.js';
-import { downloadBookAudio } from './audioexport.js';
 
 export function openBookDetails(app, book, { fromReader = false } = {}) {
   if (!book) return;
   const progress = app.progress?.get(book.id);
   const percent = progress?.percent || 0;
   const narration = getPrefs().tts.enabled && !['cbz', 'cbr'].includes(book.format);
-  const canExportAudio = !['cbz', 'cbr'].includes(book.format);
   const numPages = book.meta?.numPages || book.meta?.pageCount;
   const chapters = book.meta?.chapterCount;
   const lengthLabel = numPages
@@ -49,7 +47,6 @@ export function openBookDetails(app, book, { fromReader = false } = {}) {
   foot.innerHTML = `
     <button class="btn btn-danger btn-sm" data-remove>Remove</button>
     <span style="flex:1"></span>
-    ${canExportAudio ? '<button class="btn btn-sm" data-download>Download audio</button>' : ''}
     ${narration ? '<button class="btn btn-sm" data-listen>Listen</button>' : ''}
     <button class="btn btn-primary btn-sm" data-read>${percent > 0 ? 'Continue' : 'Read'}</button>`;
 
@@ -68,7 +65,6 @@ export function openBookDetails(app, book, { fromReader = false } = {}) {
 
   foot.querySelector('[data-read]').onclick = () => openBook(false);
   foot.querySelector('[data-listen]')?.addEventListener('click', () => openBook(true));
-  foot.querySelector('[data-download]')?.addEventListener('click', () => downloadBookAudio(book));
   foot.querySelector('[data-remove]').onclick = async () => {
     const ok = await confirmDialog({
       title: 'Remove this book?',

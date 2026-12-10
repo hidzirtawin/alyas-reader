@@ -1,8 +1,8 @@
 # Alya’s Reader
 
-A local audiobook studio and reader for your own files. Upload **EPUB, PDF, DOCX, ODT, RTF, HTML, FB2, TXT or Markdown** and turn them into a single MP3 or a chapter ZIP using fast voices on this device. You can also open Voice-Generator inside the Reader as an optional outside service. Comic files remain readable, but image-only comics cannot become audiobooks.
+A private reading room for your own files. Open **EPUB, PDF, DOCX, ODT, RTF, HTML, FB2, TXT or Markdown** and read them comfortably, listen with free offline Piper voices (including a second voice for dialogue), or stream a LibriVox human recording. Comic files remain readable page by page.
 
-Your library stays in this browser. Local Piper exports do not upload book text. Voice-Generator is optional and has its own processing; the app explains this before opening it.
+Your library stays in this browser. Local Piper narration never sends book text away from the device. Voice-Generator is an optional outside service with its own processing; the app explains this before opening it.
 
 ```
 node server.js        # or: npm start
@@ -19,7 +19,7 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 
 ## What it does
 
-- **Your audio library** — drag & drop or pick multiple book/document files, then use **Download audio** for a whole-book MP3. Source files, exports, reading positions, bookmarks and highlights stay in this browser.
+- **Your library** — drag & drop or pick multiple book and document files; they, their reading positions, bookmarks, highlights and narration cache stay in this browser.
 - **EPUB** — custom renderer with chapter spine, table of contents, internal links, images, per-chapter progress and word counts. DRM-protected EPUBs are not supported.
 - **PDF** — full PDF.js viewer with lazy page rendering, selectable text, zoom, outline navigation and page jump. Bookmarks and narration work per page.
 - **DOCX** — imported with Mammoth, including headings, lists, tables, emphasis and embedded images. Word documents are split into chapters at heading boundaries.
@@ -32,7 +32,7 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 - **Silent reading** — switch narration off entirely in Settings or the voice picker. The reader becomes text-only and the Listen controls disappear.
 - **Listen along** — sentence-by-sentence playback with current-word highlighting, auto-scroll, previous/next sentence, fine-grained speed control, and a whole-book seek bar with estimated elapsed/total time. Narration runs as one continuous book-wide queue, so chapter changes never reload the engine or stop the audio. On larger devices the voice engine warms in the background and opening sentences are pre-generated; phones wait until you tap Listen so the 60 MB model does not weigh down the reader. Fast voices are recommended on phones.
 - **LibriVox human narration** — search free volunteer recordings of public-domain books from the Listen dock, reader menu or voice settings. Play individual sections or let them run on, keep listening in a mini player, and resume the last section and position for each book. Only the title and author you search are sent to archive.org; the audio streams from archive.org and is never uploaded.
-- **Make audiobook chapters** — choose a whole book or one chapter/page, then create a zip of **MP3 chapter files** with an `m3u` playlist and metadata. Preview a fast Piper voice before exporting. For a one-click single-file export, use **Download audio** from the library card menu, book details or reader menu. That full-book MP3 is saved on-device as chapters are encoded, resumes after a reload and downloads from disk rather than memory. Comic pages are images, so narration is unavailable there.
+- **Two-voice narration** — on the LibriVox (LibriTTS) Medium or Studio voice, quoted dialogue is read by a second speaker while everything else uses the narrator. Enable it in Voice settings and pick the dialogue speaker, with a preview. Sentences are detected heuristically and the choice is per sentence.
 - **Languages** — books are detected automatically (script and stop-word analysis, plus EPUB/ODT/FB2 metadata). Non-English books use a matching Piper voice when one is available, and hyphenation follows the book’s language.
 - **Dictionary** — select a word and tap **Define**, or double-click it. A public-domain Webster’s 1913 dictionary is stored offline; other languages also get a Wiktionary link.
 - **Move around** — previous/next chapter buttons sit in the reader footer, the chapter label opens contents, and a chapter dropdown jumps straight to any section. Press `G` for PDF/comic page jumps or a chapter-and-position jump.
@@ -78,7 +78,7 @@ The voice picker includes two Piper models trained on LibriVox volunteer audiobo
 
 Choose either preset at the top of the voice picker, then pick a narrator in the speaker list (search it or use **Show more**). High/studio synthesis is slower and needs a larger download, so it is an explicit choice rather than the default. Speaker ids are anonymous training voices (for example “Voice 103”); they are not the LibriVox volunteers whose recordings trained the model, and they are not clones of commercial narrators.
 
-A **Hear a sample** button in the voice picker previews the selected voice before you commit to the download.
+Turn on **Use a second voice for quoted dialogue** and pick a dialogue speaker; quoted sentences are then read by that voice while everything else uses the narrator. A **Hear a sample** button previews before you commit to the download.
 
 ### LibriVox — free human narration
 
@@ -206,7 +206,6 @@ public/
 - [Piper](https://github.com/rhasspy/piper) (MIT) — neural text-to-speech engine
 - [piper-tts-web](https://github.com/Poket-Jony/piper-tts-web) (MIT) — browser/WASM wrapper and worker runtime
 - [Piper voice models](https://huggingface.co/rhasspy/piper-voices) (MIT) — official voice catalog
-- [lamejs](https://github.com/zhuker/lamejs) (LGPL-3.0) — MP3 encoding for audiobook exports
 - [Webster’s English Dictionary](https://github.com/matthewreagan/WebstersEnglishDictionary) — public-domain Webster’s Unabridged 1913 data
 - Typefaces: Literata, Merriweather, Lora, EB Garamond, Libre Baskerville, Source Serif 4, Atkinson Hyperlegible, Lexend, Inter, OpenDyslexic and Fraunces (SIL Open Font License), served locally from Fontsource builds.
 

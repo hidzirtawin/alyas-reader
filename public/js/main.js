@@ -10,7 +10,6 @@ import { shortcutsModal, toast } from './ui.js';
 import { openBookSources } from './sources.js';
 import { startSleepTimer, cancelSleepTimer, getSleepTimer, formatSleepRemaining } from './sleep.js';
 import { loadPiperCatalog, warmPiperEngine, onPiperProgress, piperProgressLabel, constrainedDevice } from './tts.js';
-import { resumeAudioExports } from './audioexport.js';
 import { $, $$, clamp, formatBytes, debounce, icon } from './util.js';
 
 const app = {
@@ -65,7 +64,7 @@ const app = {
     }
     app.view = view;
     const meta = {
-      library: ['Your audiobooks', 'Make MP3s locally or open Voice-Generator inside the Reader.'],
+      library: ['Your library', 'Read in private, and listen with Piper or LibriVox narration.'],
       bookmarks: ['Marks & notes', 'Bookmarks, highlights and thoughts — kept locally.'],
       settings: ['Settings', 'Make Alya’s Reader yours.'],
     }[view];
@@ -371,7 +370,6 @@ async function boot() {
     resumePendingImports(app);
     restoreReadingSession(app);
     warmDefaultVoice();
-    setTimeout(() => { resumeAudioExports().catch(() => {}); }, 2500);
   } catch (err) {
     console.error(err);
     $('#view').innerHTML = `<div class="empty-list" style="margin-top:40px">

@@ -15,11 +15,9 @@ import {
   formatLabel, isModalOpen,
 } from './ui.js';
 import { openBookDetails } from './details.js';
-import { downloadBookAudio } from './audioexport.js';
 import { openVoiceModal } from './settings.js';
 import { openDictionary } from './dictionary.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
-import { createAudiobook, audiobookChapters } from './audiobook.js';
 import { baseLanguage, languageName, languageMatches } from './language.js';
 import {
   $, esc, icon, clamp, debounce, uid, normalizedText,
@@ -259,7 +257,6 @@ export async function openReader(app, bookId, target = {}) {
     else if (state.mode === 'comic') await openComicBook(state);
     else await openReflowBook(state);
     rememberReadingSession(state);
-    if (state.target.audiobook) setTimeout(() => { if (S === state) openAudiobookDialog(state); }, 650);
     setTimeout(() => { if (!state.destroyed) prefetchOpeningAudio(state).catch(() => {}); }, 1100);
   } catch (err) {
     console.error('Could not open book', err);
@@ -2315,7 +2312,9 @@ function updateReaderVoiceChip(state) {
     } else {
       const v = piperVoiceById(tts.piperVoice);
       const sp = piperSpeakerName(v, tts.piperSpeaker);
-      label = `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
+      const cast = tts.cast;
+      const two = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
+      label = `Piper · ${v.name}${sp ? ` · ${sp}` : ''}${two ? ' · 2 voices' : ''}`;
     }
   }
   refs.readerVoiceChip.innerHTML = `${icon(tts.enabled ? 'volume' : 'mute')}<span>${esc(label)}</span>`;
@@ -3173,222 +3172,6 @@ function openBookSearch(state) {
   setTimeout(() => input.focus(), 60);
 }
 
-function openAudiobookDialog(state) {
-  if (state.mode === 'comic') {
-    toast('Comic pages are images, so there is no text to turn into an audiobook.', 'info');
-    return;
-  }
-  const tts = getPrefs().tts;
-  const allVoices = getPiperVoices();
-  const whole = audiobookChapters(state, 'book');
-  const single = audiobookChapters(state, 'chapter');
-  if (!whole.length) { toast('No readable text was found for an audiobook.', 'err'); return; }
-  let audioVoiceId = allVoices.some(v => v.id === tts.piperVoice) ? tts.piperVoice : (allVoices[0]?.id || 'en_US-amy-low');
-  let audioSpeaker = Number(tts.piperSpeaker) || 0;
-  // Load the runtime and voice while the user picks a scope, so the export
-  // does not pay the whole cold start after "Create".
-  warmPiperEngine(audioVoiceId).catch(() => {});
-
-  const body = document.createElement('div');
-  const chapterTitle = state.mode === 'pdf' ? `Page ${state.page || 1}` : (single[0]?.title || 'This chapter');
-  const estimate = scope => {
-    const words = scope === 'chapter'
-      ? (state.mode === 'pdf' ? 250 : (state.chapter?.words || 0))
-      : (state.mode === 'pdf' ? (state.numPages || 1) * 250 : (state.book?.words || 0));
-    const minutes = Math.max(1, Math.round(words / 160));
-    const count = scope === 'chapter' ? 1 : whole.length;
-    return `About ${minutes} min of audio · ${count} chapter${count === 1 ? '' : 's'} · MP3`;
-  };
-  body.innerHTML = `
-    <div class="audiobook-card">
-      <div class="field">
-        <label for="audioVoice">Voice</label>
-        <select class="select" id="audioVoice">
-          ${allVoices.map(v => `<option value="${esc(v.id)}"${v.id === audioVoiceId ? ' selected' : ''}>${esc(v.name)} · ${esc(v.language || 'Voice')}${v.country ? ` · ${esc(v.country)}` : ''}</option>`).join('')}
-        </select>
-        <p class="hint" id="audioVoiceNote"></p>
-      </div>
-      <div id="audioSpeakerWrap"></div>
-      <div class="field" style="margin-top:12px">
-        <label for="audioScope">Export</label>
-        <select class="select" id="audioScope">
-          <option value="book">Whole book · ${whole.length} chapter${whole.length === 1 ? '' : 's'}</option>
-          <option value="chapter">${state.mode === 'pdf' ? 'This page' : 'This chapter'} · ${esc(chapterTitle)}</option>
-        </select>
-      </div>
-      <div class="audiobook-estimate" id="audioEstimate">${estimate('book')}</div>
-      <p class="hint">This makes a ZIP of chapter MP3s. For one whole-book MP3, use <strong>Download audio</strong> from the book menu.</p>
-    </div>`;
-
-  const voiceSelect = body.querySelector('#audioVoice');
-  const speakerWrap = body.querySelector('#audioSpeakerWrap');
-
-  const voiceNote = () => {
-    const v = piperVoiceById(audioVoiceId);
-    const note = body.querySelector('#audioVoiceNote');
-    if (!note) return;
-    note.textContent = v.custom
-      ? `Imported voice · ${v.sizeMB} MB · stored on this device.`
-      : `First use downloads about ${v.sizeMB} MB for ${v.name}; later exports use the browser cache.`;
-  };
-
-  const renderSpeakers = () => {
-    const v = piperVoiceById(audioVoiceId);
-    audioSpeaker = Math.max(0, Math.min(audioSpeaker, Math.max(0, (v.num_speakers || 1) - 1)));
-    if (!v || v.num_speakers <= 1) { speakerWrap.innerHTML = ''; audioSpeaker = 0; return; }
-    const entries = Object.entries(v.speaker_id_map || {}).sort((a, b) => Number(a[1]) - Number(b[1]));
-    const options = entries.length ? entries : Array.from({ length: v.num_speakers }, (_, i) => [`Speaker ${i}`, i]);
-    const many = options.length > 80;
-    speakerWrap.innerHTML = `<div class="field" style="margin-top:12px">
-      <label for="audioSpeaker">Speaker <span class="dim" style="font-weight:400">· ${options.length.toLocaleString()} available</span></label>
-      ${many ? `<input class="input" id="audioSpeakerSearch" placeholder="Search ${options.length.toLocaleString()} speakers" autocomplete="off" spellcheck="false" style="margin-bottom:6px">` : ''}
-      <select class="select" id="audioSpeaker"></select>
-      <div class="hint" id="audioSpeakerCount"></div>
-    </div>`;
-    const select = speakerWrap.querySelector('#audioSpeaker');
-    const search = speakerWrap.querySelector('#audioSpeakerSearch');
-    const count = speakerWrap.querySelector('#audioSpeakerCount');
-    const fill = (query = '') => {
-      const q = query.trim().toLowerCase();
-      const label = name => {
-        const raw = String(name);
-        return /^p?\d+$/i.test(raw) ? `Voice ${raw.replace(/^p/i, '')}` : raw.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-      };
-      let matches = q ? options.filter(([name, id]) => `${label(name)} ${id}`.toLowerCase().includes(q)) : options;
-      const current = options.find(([, id]) => Number(id) === audioSpeaker);
-      const limit = q ? 80 : (many ? 80 : options.length);
-      let shown = matches.slice(0, limit);
-      if (current && !shown.some(([, id]) => Number(id) === audioSpeaker)) shown = [current, ...shown];
-      select.innerHTML = shown.map(([name, id]) => `<option value="${Number(id)}"${Number(id) === audioSpeaker ? ' selected' : ''}>${esc(label(name))}</option>`).join('');
-      if (count) count.textContent = q ? `${matches.length} match${matches.length === 1 ? '' : 'es'}` : `Showing ${shown.length} of ${options.length.toLocaleString()} — search to narrow.`;
-    };
-    select.onchange = () => { audioSpeaker = Number(select.value); };
-    search?.addEventListener('input', () => fill(search.value));
-    fill('');
-  };
-
-  voiceSelect.addEventListener('change', () => {
-    audioVoiceId = voiceSelect.value;
-    audioSpeaker = 0;
-    warmPiperEngine(audioVoiceId).catch(() => {});
-    renderSpeakers();
-    voiceNote();
-  });
-  renderSpeakers();
-  voiceNote();
-
-  const foot = document.createElement('div');
-  foot.style.flexWrap = 'wrap';
-  foot.innerHTML = `<button class="btn" data-cancel>Cancel</button><button class="btn" data-test-voice type="button">${icon('loudhailer')} Test voice</button><button class="btn btn-primary" data-start-audio>Create chapter ZIP</button>`;
-  const m = modal({ eyebrow: 'Audiobook chapters', title: 'Make audiobook chapters', body, foot, wide: true, onClose: () => stopPreview() });
-
-  const testBtn = foot.querySelector('[data-test-voice]');
-  testBtn.addEventListener('click', async () => {
-    const old = testBtn.innerHTML;
-    let played = false;
-    testBtn.disabled = true;
-    testBtn.innerHTML = '<span class="busy-dot"></span> Preparing…';
-    const stopProgress = onPiperProgress(p => {
-      if (p.phase === 'downloading') testBtn.innerHTML = `<span class="busy-dot"></span> Downloading ${p.percent || 0}%…`;
-      else if (p.phase === 'preparing' || p.phase === 'checking') testBtn.innerHTML = `<span class="busy-dot"></span> ${piperProgressLabel(p)}`;
-    });
-    try {
-      stopLibrivox();
-      await previewSpeech({
-        ...getPrefs().tts,
-        enabled: true,
-        provider: 'piper',
-        piperVoice: audioVoiceId,
-        piperSpeaker: audioSpeaker,
-      }, 'This is how your audiobook will sound — warm, clear, and unhurried.');
-      played = true;
-      testBtn.innerHTML = '<span class="busy-dot"></span> Playing…';
-      setTimeout(() => { if (!testBtn.disabled) testBtn.innerHTML = old; }, 2600);
-    } catch (err) {
-      toast(err.message || 'Could not play that voice sample.', 'err');
-    } finally {
-      stopProgress();
-      testBtn.disabled = false;
-      if (!played) testBtn.innerHTML = old;
-    }
-  });
-
-  const scopeSelect = body.querySelector('#audioScope');
-  scopeSelect.addEventListener('change', () => {
-    body.querySelector('#audioEstimate').textContent = estimate(scopeSelect.value);
-  });
-  foot.querySelector('[data-cancel]').onclick = () => m.close('cancel');
-  foot.querySelector('[data-start-audio]').onclick = () => {
-    const scope = scopeSelect.value;
-    const voiceId = audioVoiceId;
-    const speaker = audioSpeaker;
-    m.close('start');
-    window.lumen?.pauseTTS?.();
-    const progress = modal({
-      eyebrow: 'Audiobook',
-      title: 'Creating audiobook',
-      body: '<div class="backup-status"><div class="backup-pct" id="audioPct">0%</div><p id="audioStatus">Preparing the first chapter…</p><button class="btn btn-sm" data-cancel-audio style="margin-top:14px">Cancel</button></div>',
-      dismissible: false,
-    });
-    const token = { cancelled: false };
-    const pct = progress.bodyEl.querySelector('#audioPct');
-    const status = progress.bodyEl.querySelector('#audioStatus');
-    let generationStarted = false;
-    const stopVoiceProgress = onPiperProgress(p => {
-      if (!generationStarted && status && (p.phase === 'downloading' || p.phase === 'preparing')) {
-        status.textContent = piperProgressLabel(p);
-      }
-    });
-    progress.bodyEl.querySelector('[data-cancel-audio]').onclick = () => {
-      token.cancelled = true;
-      stopVoiceProgress();
-      progress.close('cancel');
-      toast('Audiobook creation cancelled', 'info');
-    };
-    createAudiobook(state, {
-      scope,
-      format: 'zip',
-      voiceId,
-      speaker,
-      token,
-      onProgress: p => {
-        if (token.cancelled) return;
-        if (p.phase === 'generating' || p.phase === 'chapter' || p.phase === 'encoding' || p.phase === 'packing') generationStarted = true;
-        if (pct) pct.textContent = `${p.percent || 0}%`;
-        if (status) {
-          status.textContent = p.phase === 'packing'
-            ? 'Packing MP3 chapters into a zip…'
-            : `Chapter ${p.chapter || 1} of ${p.chapters || 1}${p.sentences ? ` · sentence ${p.sentence} of ${p.sentences}` : ''}`;
-        }
-      },
-    }).then(result => {
-      stopVoiceProgress();
-      progress.close('done');
-      const isSingle = result.format !== 'zip';
-      const kind = result.format === 'mp3' ? 'MP3' : result.format === 'wav' ? 'WAV' : 'Audiobook';
-      const length = isSingle && result.duration ? ` · ${formatAudioTime(result.duration)}` : '';
-      const done = modal({
-        eyebrow: 'Audiobook',
-        title: isSingle ? `${kind} audio ready` : 'Audiobook ready',
-        body: isSingle
-          ? `<p class="hint" style="margin-bottom:12px">${kind} file${length} · ${formatBytes(result.blob.size)} · ${esc(result.voice || '')}</p>
-            <p class="hint">Save the file and open it in any audio or audiobook player.</p>`
-          : `<p class="hint" style="margin-bottom:12px">${result.chapters} chapter${result.chapters === 1 ? '' : 's'} · ${formatBytes(result.blob.size)} · ${esc(result.voice || '')}</p>
-            <p class="hint">Save the zip and unzip it into your audiobook player. The playlist keeps chapter order.</p>`,
-        foot: `<button class="btn btn-primary" data-download-audiobook>${icon('download')} Download ${isSingle ? kind : 'audiobook'}</button>`,
-      });
-      done.footEl.querySelector('[data-download-audiobook]').onclick = () => {
-        downloadBlob(result.blob, result.filename);
-        done.close('download');
-        toast(`${isSingle ? kind : 'Audiobook'} downloaded`, 'ok');
-      };
-    }).catch(err => {
-      stopVoiceProgress();
-      if (!token.cancelled) progress.close('error');
-      if (!token.cancelled) toast(err.message || 'Could not create the audiobook.', 'err');
-    });
-  };
-}
 
 function openSleepDialog(state) {
   const active = getSleepTimer();
@@ -3474,14 +3257,12 @@ function openMoreMenu(state) {
   contextMenu(rect.right - 8, rect.bottom + 8, [
     { label: state.mode === 'reflow' ? 'Go to another chapter…' : 'Go to page…', icon: 'list', onSelect: () => openGoTo(state) },
     ...(state.mode !== 'comic' ? [{ label: 'Search in book…', icon: 'search', onSelect: () => openBookSearch(state) }] : []),
-    ...(state.mode !== 'comic' ? [{ label: 'Make audiobook chapters…', icon: 'loudhailer', onSelect: () => openAudiobookDialog(state) }] : []),
     ...(state.mode !== 'comic' ? [{ label: 'LibriVox human narration…', icon: 'headphones', onSelect: () => openLibrivox(state) }] : []),
     {
       label: getSleepTimer() ? `Sleep timer · ${formatSleepRemaining(getSleepTimer().remainingMs)}` : 'Sleep timer…',
       icon: 'moon',
       onSelect: () => openSleepDialog(state),
     },
-    ...(state.mode !== 'comic' ? [{ label: 'Download audio', icon: 'download', onSelect: () => downloadBookAudio(state.record) }] : []),
     { label: 'Keyboard shortcuts', icon: 'keyboard', onSelect: () => shortcutsModal() },
     { sep: true },
     {

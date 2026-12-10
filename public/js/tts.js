@@ -324,7 +324,9 @@ export function describeVoice() {
   if (tts.provider === 'piper') {
     const v = piperVoiceById(tts.piperVoice);
     const sp = piperSpeakerName(v, tts.piperSpeaker);
-    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
+    const cast = tts.cast;
+    const two = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
+    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}${two ? ' · 2 voices' : ''}`;
   }
   const v = findVoice(tts.voiceURI) || englishVoices()[0];
   return v ? `System · ${v.name}` : 'System voice';
@@ -332,6 +334,19 @@ export function describeVoice() {
 
 export function cleanForSpeech(text = '') {
   return normalizeForSpeech(text);
+}
+
+/* A deliberately simple dialogue test for the two-voice cast: a quoted span
+   with a real phrase, a quote plus a speech tag, or a dialogue dash. */
+export function isDialogueText(text = '') {
+  const value = String(text).trim();
+  if (!value) return false;
+  if (/^[—–-]\s+/.test(value)) return true;
+  const match = value.match(/[“"«„]([^”"»“]{1,})[”"»“]/);
+  if (!match) return false;
+  const words = match[1].trim().split(/\s+/).filter(Boolean).length;
+  if (words >= 2) return true;
+  return /\b(said|says|asked|replied|answered|whispered|shouted|cried|murmured|muttered|called|added|continued|began|thought|wondered)\b/i.test(value);
 }
 
 /* ── Piper engine (lazy-loaded) ─────────────────────────────────── */
@@ -1462,9 +1477,11 @@ export class SpeechEngine {
     const token = ++this._token;
     this._chunkStartedAt = Date.now();
     this._setState('loading');
+    const sentenceText = this.sentences[this.index]?.text || chunk;
+    const effective = this._effectiveVoice(sentenceText);
     let entry;
     try {
-      entry = await this._getAudio(chunk, true);
+      entry = await this._getAudio(chunk, true, effective);
     } catch (err) {
       if (token !== this._token) return;
       // iOS can drop the first wasm generation after an interruption;
@@ -1472,7 +1489,7 @@ export class SpeechEngine {
       try {
         await new Promise(r => setTimeout(r, 700));
         if (token !== this._token) return;
-        entry = await this._getAudio(chunk, true);
+        entry = await this._getAudio(chunk, true, effective);
       } catch (err2) {
         if (token !== this._token) return;
         this._skipUnreadable(err2 || err);
@@ -1663,10 +1680,27 @@ export class SpeechEngine {
   }
 
   /* ── Piper audio fetch / cache ──────────────────────────────── */
-  _cacheKey(text) {
+  _effectiveVoice(text = '') {
     const tts = getPrefs().tts;
-    const voice = this.voice?.voiceId || tts.piperVoice;
-    return `${tts.provider}|${voice}|${tts.rate}|${text}`;
+    if (this.voice?.voiceId) {
+      return { voiceId: this.voice.voiceId, speaker: Number(this.voice.speaker) || 0 };
+    }
+    const voiceId = tts.piperVoice;
+    const voice = piperVoiceById(voiceId);
+    const cast = tts.cast;
+    if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1 && isDialogueText(text)) {
+      const speaker = Number(cast.dialogueSpeaker);
+      if (Number.isFinite(speaker) && speaker >= 0) {
+        return { voiceId, speaker };
+      }
+    }
+    return { voiceId, speaker: Number(tts.piperSpeaker) || 0 };
+  }
+
+  _cacheKey(text, voice = null) {
+    const tts = getPrefs().tts;
+    const v = voice || this._effectiveVoice(text);
+    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${text}`;
   }
 
   /* Generate upcoming text without changing the current sentence.
@@ -1695,11 +1729,13 @@ export class SpeechEngine {
   _chunkList(index, fromChunk = 0, budget = this._lookahead()) {
     const out = [];
     for (let i = index; i < this.sentences.length && out.length < budget; i++) {
-      const text = cleanForSpeech(this.sentences[i]?.text || '');
+      const raw = this.sentences[i]?.text || '';
+      const text = cleanForSpeech(raw);
       if (!text) continue;
+      const voice = this._effectiveVoice(raw);
       const chunks = this._chunkText(text);
       for (let c = i === index ? fromChunk : 0; c < chunks.length && out.length < budget; c++) {
-        out.push(chunks[c]);
+        out.push({ text: chunks[c], voice });
       }
     }
     return out;
@@ -1717,20 +1753,22 @@ export class SpeechEngine {
       if (left <= 0) break;
       const clean = cleanForSpeech(text);
       if (!clean) continue;
+      const voice = this._effectiveVoice(text);
       for (const chunk of this._chunkText(clean)) {
         if (left <= 0) break;
-        const key = this._cacheKey(chunk);
+        const key = this._cacheKey(chunk, voice);
         if (this._cache.has(key)) continue;
         if (this._inFlight.has(key)) { left--; continue; }
-        this._getAudio(chunk, false).catch(() => {});
+        this._getAudio(chunk, false, voice).catch(() => {});
         left--;
       }
     }
   }
 
-  async _getAudio(text, urgent = false) {
+  async _getAudio(text, urgent = false, voice = null) {
     if (this.provider !== 'piper') throw new Error('No neural voice is selected.');
-    const key = this._cacheKey(text);
+    const effective = voice || this._effectiveVoice(text);
+    const key = this._cacheKey(text, effective);
     const hit = this._cache.get(key);
     if (hit) {
       hit.at = Date.now();
@@ -1741,9 +1779,8 @@ export class SpeechEngine {
       return this._inFlight.get(key);
     }
 
-    const tts = getPrefs().tts;
-    const voiceId = this.voice?.voiceId || tts.piperVoice;
-    const speaker = this.voice?.voiceId ? (this.voice.speaker ?? 0) : tts.piperSpeaker;
+    const voiceId = effective.voiceId;
+    const speaker = effective.speaker;
     const promise = (async () => {
       // A clip generated earlier can be reused even though the voice engine is
       // still cold, so reopening a book no longer waits for Piper to load.
@@ -1772,12 +1809,12 @@ export class SpeechEngine {
     // chunk being spoken, and cached clips are skipped without spending budget.
     const budget = this._lookahead();
     let pending = 0;
-    for (const chunk of this._chunkList(sentenceIndex, fromChunk, budget * 3)) {
+    for (const { text, voice } of this._chunkList(sentenceIndex, fromChunk, budget * 3)) {
       if (pending >= budget) break;
-      const key = this._cacheKey(chunk);
+      const key = this._cacheKey(text, voice);
       if (this._cache.has(key)) continue;
       if (this._inFlight.has(key)) { pending++; continue; }
-      this._getAudio(chunk, false).catch(() => {});
+      this._getAudio(text, false, voice).catch(() => {});
       pending++;
     }
   }

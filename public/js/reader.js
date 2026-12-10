@@ -177,6 +177,8 @@ export async function openReader(app, bookId, target = {}) {
     ttsAdvancing: false,
     destroyed: false,
     userScrolled: false,
+    followTTS: true,
+    autoScrollUntil: 0,
     programmatic: false,
     pendingSel: null,
     typeOpen: false,
@@ -358,6 +360,7 @@ function getRefs() {
     ttsPos: $('#ttsPos'),
     ttsSpeedBtn: $('#ttsSpeedBtn'),
     ttsRetryBtn: $('#ttsRetryBtn'),
+    ttsFollowBtn: $('#ttsFollowBtn'),
     ttsSpeedPanel: $('#ttsSpeedPanel'),
     ttsSpeedRange: $('#ttsSpeedRange'),
     ttsSpeedValue: $('#ttsSpeedValue'),
@@ -1262,7 +1265,18 @@ async function saveProgressNow(state) {
 
 function handleScroll(state) {
   if (state.destroyed) return;
-  if (!state.programmatic) state.userScrolled = true;
+  const autoScroll = state.programmatic || Date.now() < (state.autoScrollUntil || 0);
+  if (!autoScroll) {
+    state.userScrolled = true;
+    // Reading ahead while listening should not fight the highlight. Stop
+    // pulling the page back to the spoken sentence until the reader asks to
+    // follow again.
+    if (state.mode === 'reflow' && state.followTTS !== false
+      && state.engine && ['playing', 'loading', 'paused'].includes(state.engine.state)) {
+      state.followTTS = false;
+      if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = false;
+    }
+  }
   if (!refs.selBar.hidden) hideSelection(state);
   if (state.mode === 'reflow') {
     if (state.continuous) updateContinuousActiveFromScroll(state);
@@ -1637,6 +1651,8 @@ function closeTTS(state, { hideDock = true } = {}) {
     refs.ttsSpeedPanel.hidden = true;
     refs.ttsSpeedBtn.setAttribute('aria-expanded', 'false');
     if (refs.ttsRetryBtn) refs.ttsRetryBtn.hidden = true;
+    if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
+    state.followTTS = true;
     refs.ttsDock.classList.remove('is-open');
     refs.ttsEq.classList.remove('is-live');
     refs.ttsBtn.classList.remove('is-live');
@@ -1787,6 +1803,8 @@ async function startTTS(state, { autoplay = true, start = null, startFraction = 
     ? globalSentenceIndex(state, state.chapterIndex, localIndex)
     : localIndex;
   state.ttsScope = bookSentences ? 'book' : 'chapter';
+  state.followTTS = true;
+  if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
   openDock(state);
   state.ttsPage = null;
   state.engine.load(sentences, {
@@ -1824,6 +1842,8 @@ async function startPdfTTS(state, { autoplay = true, page = null, start = null, 
     startIndex = state.resumePoint.sentenceIndex;
     if (fraction == null) fraction = state.resumePoint.fraction;
   }
+  state.followTTS = true;
+  if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
   openDock(state);
   state.ttsPage = p;
   state.engine.load(sentences, {
@@ -1933,7 +1953,7 @@ function showTTSHighlight(state, sentence) {
     const el = blockOfRange(sentence.range);
     if (el) { el.classList.add('tts-block-hl'); state.ttsBlock = el; }
   }
-  scrollRangeIntoView(sentence.range);
+  if (state.followTTS !== false) scrollRangeIntoView(sentence.range, state);
 }
 
 function clearTTSHighlight(state) {
@@ -1952,7 +1972,7 @@ function blockOfRange(range) {
   return node?.closest('p,li,blockquote,h1,h2,h3,h4,div') || null;
 }
 
-function scrollRangeIntoView(range) {
+function scrollRangeIntoView(range, state = null) {
   if (!range) return;
   const rects = range.getClientRects();
   if (!rects.length) return;
@@ -1961,6 +1981,7 @@ function scrollRangeIntoView(range) {
   if (r.top < stageRect.top + 64 || r.bottom > stageRect.bottom - 130) {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     const top = refs.stage.scrollTop + (r.top - stageRect.top) - refs.stage.clientHeight * 0.32;
+    if (state) state.autoScrollUntil = Date.now() + 1200;
     refs.stage.scrollTo({ top: Math.max(0, top), behavior: reduce ? 'auto' : 'smooth' });
   }
 }
@@ -2112,7 +2133,7 @@ function onTTSEnd(state) {
   }
   state.engine?._requestWakeLock?.();
   if (state.mode === 'pdf') {
-    if (state.page < state.numPages) advancePdfTTS(state);
+    if ((state.ttsPage || state.page) < state.numPages) advancePdfTTS(state);
     else {
       state.engine?.stop();
       if ('mediaSession' in navigator) {
@@ -2176,7 +2197,12 @@ async function advancePdfTTS(state) {
   if (state.ttsAdvancing) return;
   state.ttsAdvancing = true;
   try {
-    let p = (state.page || 1) + 1;
+    const narrationPage = state.ttsPage || state.page || 1;
+    // Only pull the viewport along if the reader is still on the page being
+    // narrated. If they scrolled ahead, keep their place and carry on with
+    // the audio underneath.
+    const follow = state.page === narrationPage;
+    let p = narrationPage + 1;
     let sentences = [];
     while (p <= state.numPages) {
       sentences = await state.pdfView.getPageSentences(p);
@@ -2191,8 +2217,9 @@ async function advancePdfTTS(state) {
       toast('You’ve reached the end of the book.', 'ok');
       return;
     }
-    state.pdfView.scrollToPage(p, { smooth: false });
+    if (follow) state.pdfView.scrollToPage(p, { smooth: false });
     state.ttsPage = p;
+    if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = state.page === p;
     openDock(state);
     state.engine.load(sentences.map(s => ({ ...s, page: p })), { autoplay: true, start: 0 });
     updateMediaSession(state);
@@ -2214,8 +2241,30 @@ function handleDockAction(state, action) {
     } else state.engine.play();
     return;
   }
-  if (action === 'prev') { state.engine.prev(); return; }
-  if (action === 'next') { state.engine.next(); return; }
+  if (action === 'prev') {
+    state.followTTS = true;
+    if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
+    state.engine.prev();
+    return;
+  }
+  if (action === 'next') {
+    state.followTTS = true;
+    if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
+    state.engine.next();
+    return;
+  }
+  if (action === 'follow') {
+    state.followTTS = true;
+    if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
+    const sentence = state.ttsCurrentSentence;
+    if (state.mode === 'pdf') {
+      if (sentence?.page) state.pdfView?.scrollToPage?.(sentence.page, { smooth: true });
+      state.pdfView?.showHighlight?.(sentence);
+    } else if (sentence?.range) {
+      scrollRangeIntoView(sentence.range, state);
+    }
+    return;
+  }
   if (action === 'speed') {
     refs.ttsSpeedPanel.hidden = !refs.ttsSpeedPanel.hidden;
     refs.ttsSpeedBtn.setAttribute('aria-expanded', String(!refs.ttsSpeedPanel.hidden));
@@ -2306,6 +2355,8 @@ function readerTimelineProgress(state) {
 }
 
 async function seekReaderTimeline(state, seconds) {
+  state.followTTS = true;
+  if (refs.ttsFollowBtn) refs.ttsFollowBtn.hidden = true;
   state.engine?.cancelPrefetch?.();
   let timeline = state.mode === 'pdf' ? state.pdfTimeline : state.bookTimeline;
   if (!timeline && state.mode === 'pdf') timeline = await ensurePdfTimeline(state);
@@ -2566,8 +2617,14 @@ function handlePdfPage(state, page) {
   updateBookmarkButton(state);
   state.queueSave?.();
   if (refs.tocDrawer.classList.contains('is-open')) updateTocActive(state);
-  if (state.engine && state.ttsPage && page !== state.ttsPage && !state.ttsAdvancing && ['playing', 'loading', 'paused'].includes(state.engine.state)) {
-    closeTTS(state);
+  // Scrolling is browsing, not a stop command. Keep narrating the page the
+  // audio is on, even if the user has moved to another page to look ahead.
+  if (state.ttsPage && page === state.ttsPage && state.ttsCurrentSentence) {
+    state.pdfView?.showHighlight?.(state.ttsCurrentSentence);
+  }
+  if (refs.ttsFollowBtn && state.ttsPage) {
+    refs.ttsFollowBtn.hidden = page === state.ttsPage
+      || !['playing', 'loading', 'paused'].includes(state.engine?.state);
   }
 }
 

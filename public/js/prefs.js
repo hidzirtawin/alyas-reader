@@ -54,7 +54,7 @@ const DEFAULTS = {
     volume: 0.9,
     autoLanguageVoice: true,
     highlight: true,
-    sentencePause: 0.2,
+    sentencePause: 0.15,
   },
 };
 
@@ -95,7 +95,7 @@ function load() {
     volume: Number.isFinite(Number(old.volume)) ? Number(old.volume) : 0.9,
     autoLanguageVoice: old.autoLanguageVoice !== false,
     highlight: old.highlight !== false,
-    sentencePause: Number.isFinite(Number(old.sentencePause)) ? Number(old.sentencePause) : 0.2,
+    sentencePause: Number.isFinite(Number(old.sentencePause)) ? Number(old.sentencePause) : 0.15,
   };
   return merged;
 }

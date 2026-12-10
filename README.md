@@ -26,7 +26,7 @@ The hosted build is static. **Piper** neural voices run entirely in the browser 
 - **HTML / ODT / RTF / FB2** — HTML is sanitised and flattened into readable chapters, ODT reads the OpenDocument text, RTF is converted to clean paragraphs, and FB2 fiction books keep their sections and titles.
 - **TXT / Markdown** — plain-text chapter detection, plus a safe Markdown renderer for headings, lists, quotes, code, links and emphasis.
 - **Comics (CBZ / CBR)** — page-by-page reader with natural page ordering, ComicInfo.xml metadata, first-page covers, a page-number grid, jump-to-page, zoom and swipe/keyboard page turns. Image-only pages can’t be rendered as speech. CBR support uses a bundled WASM build of libarchive (RAR v4 and v5).
-- **Fast narration** — 26 free, low-latency **Piper** neural voices across 13 languages, including American and British English, plus the LibriVox (LibriTTS) audiobook voice with 2,306 selectable narrators. Runs locally in the browser; the default Amy voice downloads once in the background.
+- **Fast narration** — 26 free, low-latency **Piper** neural voices across 13 languages, including American and British English, plus the LibriVox (LibriTTS) **Medium** and **Studio high** audiobook voices with 2,306 and 904 selectable narrators. Runs locally in the browser; the default Amy voice downloads once in the background.
 - **Cleaner narration** — page numbers, folios, rules, bare links and ISBN lines are skipped instead of being read aloud or sent to voice generation.
 - **Voice-Generator option** — open its EPUB-to-Audio page inside Alya’s Reader and close it to return. It is a third-party service: EPUB text is sent to its hosted TTS service, and PDFs are uploaded for extraction. A privacy notice appears before opening it.
 - **Silent reading** — switch narration off entirely in Settings or the voice picker. The reader becomes text-only and the Listen controls disappear.
@@ -56,7 +56,7 @@ Open **Settings → Voice & narration → Configure**, or the voice button in th
 
 ### Piper — free, offline, fast voices
 
-Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in your browser. This build includes a focused catalog of **26 low-latency voices** plus the medium-quality **LibriVox (LibriTTS)** audiobook voice:
+Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in your browser. This build includes a focused catalog of **26 low-latency voices** plus the **LibriVox (LibriTTS)** Medium and Studio high audiobook voices:
 
 - American and British English, Arabic, Czech, Dutch, Finnish, French, German, Greek, Polish, Portuguese (Brazil), Spanish and Vietnamese
 - Single-speaker models selected for quicker synthesis on phones
@@ -65,16 +65,20 @@ Alya’s Reader runs [Piper](https://github.com/rhasspy/piper) (MIT) entirely in
 - The selected voice appears in a chip in the reader header; tap it to change voices
 - On larger devices the first sentences of a book are generated when the book opens, so the first Listen tap starts quickly; phones load the voice only when Listen is pressed
 
-The default voice is **Amy** (US English). Its model downloads once and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Fast models range from about 28 MB to 70 MB; the LibriVox voice is about 78 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
+The default voice is **Amy** (US English). Its model downloads once and is cached for offline use. Choosing another voice downloads its model from Hugging Face and stores it in the browser. Fast models range from about 28 MB to 70 MB; LibriVox Medium is about 78 MB and Studio high about 130 MB. No account or API key is needed for local use; local Piper never sends book text away from the device.
 
-### LibriVox (LibriTTS) audiobook voice
+Before synthesis the narration text is normalized: `RM 1,200` becomes “1,200 ringgit”, `$`/`£`/`€`/`%` are spoken in words, common titles and abbreviations (`Dr`, `Mr`, `vs`, `etc`, `e.g`, `i.e`) are expanded, and URLs, emails, markdown/HTML wrappers and repeated whitespace are removed. The page text on screen is unchanged. A **0.15 s pause** is inserted between sentences so narration does not sound rushed; the pause is skipped in the background so iOS timers cannot stop playback, and you can adjust it in Settings → Voice.
 
-The voice picker also includes **LibriVox (LibriTTS)** (`en_US-libritts_r-medium`), a Piper model trained on LibriVox volunteer audiobook recordings. It is a medium-quality, multi-speaker model with **2,306 selectable voices**.
+### LibriVox (LibriTTS) audiobook voices
 
-- Choose the **LibriVox · LibriTTS** preset at the top of the voice picker.
-- Pick a narrator in the speaker list; search it or use **Show more** to browse all 2,306.
-- It is larger and slower to synthesize than the fast voices, so it is not the default. After the first download it works offline.
-- Speaker ids are anonymous training voices (for example “Voice 103”). They are not the LibriVox volunteers whose recordings trained the model, and they are not clones of commercial narrators.
+The voice picker includes two Piper models trained on LibriVox volunteer audiobook recordings:
+
+- **LibriVox Medium** (`en_US-libritts_r-medium`) — medium quality, **2,306** speakers, about 78 MB. Recommended on phones.
+- **LibriVox Studio** (`en_US-libritts-high`) — high quality, **904** speakers, about 130 MB. Recommended for desktop listening.
+
+Choose either preset at the top of the voice picker, then pick a narrator in the speaker list (search it or use **Show more**). High/studio synthesis is slower and needs a larger download, so it is an explicit choice rather than the default. Speaker ids are anonymous training voices (for example “Voice 103”); they are not the LibriVox volunteers whose recordings trained the model, and they are not clones of commercial narrators.
+
+A **Hear a sample** button in the voice picker previews the selected voice before you commit to the download.
 
 ### LibriVox — free human narration
 

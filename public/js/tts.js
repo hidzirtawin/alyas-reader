@@ -6,6 +6,7 @@
 import { getPrefs, setTtsPrefs } from './prefs.js';
 import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
+import { normalizeForSpeech } from './text-normalize.js';
 
 const PREFERRED = [
   'samantha', 'ava', 'serena', 'daniel', 'karen', 'moira', 'tessa', 'alex',
@@ -53,6 +54,7 @@ export function defaultVoiceURI() {
    volunteer recordings. It is the deliberate exception to the fast-only
    catalog: slower to generate, but noticeably more natural for long listening. */
 export const LIBRIVOX_VOICE_ID = 'en_US-libritts_r-medium';
+export const LIBRIVOX_STUDIO_VOICE_ID = 'en_US-libritts-high';
 
 const FALLBACK_PIPER = [{
   id: 'en_US-amy-low', name: 'Amy', lang: 'en_US', language: 'English',
@@ -88,7 +90,9 @@ export function loadPiperCatalog() {
     .then(r => r.ok ? r.json() : Promise.reject(new Error('catalog missing')))
     .then(async data => {
       const list = (Array.isArray(data) ? data : data.voices || [])
-        .filter(v => v.quality === 'low' || v.id === LIBRIVOX_VOICE_ID);
+        .filter(v => v.quality === 'low'
+          || v.id === LIBRIVOX_VOICE_ID
+          || v.id === LIBRIVOX_STUDIO_VOICE_ID);
       piperVoices = list.map(v => ({
         ...v,
         accent: v.accent || (
@@ -99,7 +103,8 @@ export function loadPiperCatalog() {
         ),
         sizeMB: Math.max(1, Math.round((v.size_bytes || 0) / 1048576)),
       }));
-      // Fast voices plus LibriTTS; imported/custom models are not listed.
+      // Fast voices plus the LibriTTS medium/studio models; imported/custom
+      // models are not listed.
       piperVoices = piperVoices.filter(v => !v.custom);
       const tts = getPrefs().tts;
       if (tts.provider === 'piper' && !piperVoices.some(v => v.id === tts.piperVoice)) {
@@ -326,12 +331,7 @@ export function describeVoice() {
 }
 
 export function cleanForSpeech(text = '') {
-  return String(text)
-    .replace(/[\u200B-\u200D\uFEFF]/g, '')
-    .replace(/https?:\/\/\S+/gi, 'a link')
-    .replace(/\s+/g, ' ')
-    .replace(/\s+([,.;:!?])/g, '$1')
-    .trim();
+  return normalizeForSpeech(text);
 }
 
 /* ── Piper engine (lazy-loaded) ─────────────────────────────────── */
@@ -1568,11 +1568,12 @@ export class SpeechEngine {
     // A timer between sentences can be frozen on a locked phone, which made
     // narration stop at the end of a page. In the background, continue now.
     const background = document.visibilityState === 'hidden' || !document.hasFocus();
-    // Neural narration is already paced by generation time. A JS timer here
-    // is frozen when iOS locks the screen, which made playback stop randomly.
-    const pauseMs = background || this.provider === 'piper'
+    // A short breath between sentences stops narration sounding rushed. In
+    // the background the pause is skipped: iOS can freeze the timer and leave
+    // the next sentence waiting until the screen wakes.
+    const pauseMs = background
       ? 0
-      : Math.round(clampNum(getPrefs().tts.sentencePause ?? 0.2, 0, 1.5) * 1000);
+      : Math.round(clampNum(getPrefs().tts.sentencePause ?? 0.15, 0, 1.5) * 1000);
     if (pauseMs > 0) {
       const token = this._token;
       clearTimeout(this._pauseTimer);

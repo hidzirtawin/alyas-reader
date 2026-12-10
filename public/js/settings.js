@@ -11,7 +11,7 @@ import {
 import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
-  LIBRIVOX_VOICE_ID, onPiperProgress, piperProgressLabel,
+  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,
 } from './tts.js';
@@ -650,8 +650,8 @@ export async function openVoiceModal({ onSaved } = {}) {
     <div class="divider" style="margin:18px 0 14px"></div>
     <div class="slider-line" style="margin-bottom:10px">
       <span style="font-size:11px;width:128px;color:var(--ink-3)">Pause between sentences</span>
-      <input class="range" id="vmPause" type="range" min="0" max="1" step="0.05" value="${draft.sentencePause ?? 0.2}">
-      <output id="vmPauseOut">${(draft.sentencePause ?? 0.2).toFixed(2)}s</output>
+      <input class="range" id="vmPause" type="range" min="0" max="1" step="0.05" value="${draft.sentencePause ?? 0.15}">
+      <output id="vmPauseOut">${(draft.sentencePause ?? 0.15).toFixed(2)}s</output>
     </div>
     <div style="display:flex;flex-direction:column;gap:11px">
       <label class="switch">
@@ -746,7 +746,10 @@ export async function openVoiceModal({ onSaved } = {}) {
       { id: 'en_US-ryan-low', name: 'Ryan', tag: 'US · fast' },
       { id: 'en_GB-alan-low', name: 'Alan', tag: 'UK · fast' },
     ];
-    const librivoxVoice = all.find(v => v.id === LIBRIVOX_VOICE_ID) || null;
+    const audiobookVoices = [
+      all.find(v => v.id === LIBRIVOX_VOICE_ID),
+      all.find(v => v.id === LIBRIVOX_STUDIO_VOICE_ID),
+    ].filter(Boolean);
     return `
       <div class="presets">
         <div class="presets-head"><span>Fast voices</span><span class="dim">synthesize quicker on phones</span></div>
@@ -758,15 +761,18 @@ export async function openVoiceModal({ onSaved } = {}) {
         </div>
         <p class="preset-note">These lower-quality models generate faster and often stay ahead of playback on slower phones. Pick a regional voice below for the best quality.</p>
       </div>
-      ${librivoxVoice ? `<div class="presets" style="margin-top:12px">
-        <div class="presets-head"><span>Audiobook voice</span><span class="dim">LibriTTS · medium quality</span></div>
+      ${audiobookVoices.length ? `<div class="presets" style="margin-top:12px">
+        <div class="presets-head"><span>Audiobook voices</span><span class="dim">LibriTTS · medium &amp; studio</span></div>
         <div class="preset-grid">
-          <button class="preset${draft.piperVoice === librivoxVoice.id ? ' is-active' : ''}" data-fast="${esc(librivoxVoice.id)}">
-            <span class="preset-name">LibriVox<em>LibriTTS</em></span>
-            <span class="preset-desc">Trained on LibriVox volunteer recordings · 2,306 speakers.</span>
-          </button>
+          ${audiobookVoices.map(v => {
+            const studio = v.id === LIBRIVOX_STUDIO_VOICE_ID;
+            return `<button class="preset${draft.piperVoice === v.id ? ' is-active' : ''}" data-fast="${esc(v.id)}">
+              <span class="preset-name">${studio ? 'LibriVox Studio' : 'LibriVox'}<em>${studio ? 'High' : 'Medium'}</em></span>
+              <span class="preset-desc">Trained on LibriVox recordings · ${v.num_speakers.toLocaleString()} speakers.</span>
+            </button>`;
+          }).join('')}
         </div>
-        <p class="preset-note">More natural for long listening, but a ${librivoxVoice.sizeMB} MB download and slower to synthesize than the fast voices. Choose a narrator below.</p>
+        <p class="preset-note">Medium stays ahead of playback on phones. Studio high is for desktop listening and needs about ${audiobookVoices.find(v => v.id === LIBRIVOX_STUDIO_VOICE_ID)?.sizeMB || 130} MB. Choose a narrator below.</p>
       </div>` : ''}
       <div class="field" style="margin-bottom:10px;margin-top:12px">
         <label>Piper voices <span class="dim" style="font-weight:400">· ${all.length} voices · free · offline</span></label>
@@ -788,7 +794,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         <span class="voice-progress-pct" id="voiceProgressPct">0%</span>
         <span class="voice-progress-text" id="voiceProgressText">Downloading voice…</span>
       </div>
-      <p class="hint" style="margin-top:10px">Fast low-latency Piper voices plus the LibriVox (LibriTTS) audiobook voice. Models download once and stay cached offline; later sentences are generated while the previous one plays. Sources: <a href="https://github.com/rhasspy/piper" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">rhasspy/piper</a> · <a href="https://huggingface.co/rhasspy/piper-voices" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">voice models</a>.</p>`;
+      <p class="hint" style="margin-top:10px">Fast low-latency Piper voices plus the LibriVox (LibriTTS) medium and Studio high audiobook voices. Models download once and stay cached offline; later sentences are generated while the previous one plays. Sources: <a href="https://github.com/rhasspy/piper" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">rhasspy/piper</a> · <a href="https://huggingface.co/rhasspy/piper-voices" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">voice models</a>.</p>`;
   }
 
   function renderPiperList() {
@@ -818,7 +824,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         <span class="playing-dot"></span>
         <span class="vname">${esc(v.name)}</span>
         <span class="vlang">${esc(v.country || v.accent)}${v.num_speakers > 1 ? ` · ${v.num_speakers} speakers` : ''}</span>
-        ${v.custom ? '<span class="vtag">Custom</span>' : v.community ? '<span class="vtag">Community</span>' : v.id === LIBRIVOX_VOICE_ID ? '<span class="vtag">Audiobook</span>' : (v.quality ? `<span class="vtag">${v.quality === 'low' ? 'Fast' : esc(v.quality)}</span>` : '')}
+        ${v.custom ? '<span class="vtag">Custom</span>' : v.community ? '<span class="vtag">Community</span>' : v.id === LIBRIVOX_STUDIO_VOICE_ID ? '<span class="vtag">Studio</span>' : v.id === LIBRIVOX_VOICE_ID ? '<span class="vtag">Audiobook</span>' : (v.quality ? `<span class="vtag">${v.quality === 'low' ? 'Fast' : esc(v.quality)}</span>` : '')}
       </button>`).join('')}
     `).join('');
     renderPiperSpeaker();

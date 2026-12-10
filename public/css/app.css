@@ -2167,3 +2167,11 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
   font-size: 10.5px; line-height: 1.5; color: var(--ink-3);
 }
 .cast-hint svg { width: 14px; height: 14px; flex: none; color: var(--accent); margin-top: 1px; }
+
+.cast-characters { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.cast-char-head { display: flex; align-items: center; gap: 8px; }
+.cast-char-head span { font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ink-3); flex: 1; }
+.cast-char-row { display: flex; align-items: center; gap: 6px; }
+.cast-char-row .cast-char-name { flex: 1; min-width: 0; height: 32px; }
+.cast-char-row .cast-char-speaker { width: 46%; height: 32px; }
+.cast-char-row .icon-btn { flex: none; }

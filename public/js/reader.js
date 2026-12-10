@@ -15,7 +15,7 @@ import {
   formatLabel, isModalOpen,
 } from './ui.js';
 import { openBookDetails } from './details.js';
-import { openVoiceModal } from './settings.js';
+import { openVoiceModal, autoCastCharacters } from './settings.js';
 import { openDictionary } from './dictionary.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
 import { baseLanguage, languageName, languageMatches } from './language.js';
@@ -3258,6 +3258,17 @@ function openMoreMenu(state) {
     { label: state.mode === 'reflow' ? 'Go to another chapter…' : 'Go to page…', icon: 'list', onSelect: () => openGoTo(state) },
     ...(state.mode !== 'comic' ? [{ label: 'Search in book…', icon: 'search', onSelect: () => openBookSearch(state) }] : []),
     ...(state.mode !== 'comic' ? [{ label: 'LibriVox human narration…', icon: 'headphones', onSelect: () => openLibrivox(state) }] : []),
+    ...(state.mode !== 'comic' ? [{ label: 'Auto-cast characters…', icon: 'sparkles', onSelect: () => {
+      const count = autoCastCharacters(state);
+      if (!count) {
+        toast('Choose a LibriVox Medium or Studio voice, then auto-cast a book that has tagged dialogue.', 'info');
+        return;
+      }
+      state.engine?.applyVoiceChange();
+      updateVoiceLabel(state);
+      updateReaderVoiceChip(state);
+      toast(`Cast ready for ${count} character${count === 1 ? '' : 's'}.`, 'ok');
+    } }] : []),
     {
       label: getSleepTimer() ? `Sleep timer · ${formatSleepRemaining(getSleepTimer().remainingMs)}` : 'Sleep timer…',
       icon: 'moon',

@@ -349,6 +349,58 @@ export function isDialogueText(text = '') {
   return /\b(said|says|asked|replied|answered|whispered|shouted|cried|murmured|muttered|called|added|continued|began|thought|wondered)\b/i.test(value);
 }
 
+const SPEECH_VERBS = 'said|says|asked|replied|answered|whispered|shouted|cried|murmured|muttered|called|exclaimed|continued|added|began';
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/* If a sentence attributes its quoted speech to a known character, return that
+   character's speaker, otherwise null. */
+export function characterSpeaker(text = '', characters = []) {
+  if (!Array.isArray(characters) || !characters.length) return null;
+  const value = String(text);
+  for (const character of characters) {
+    const name = String(character?.name || '').trim();
+    if (!name) continue;
+    const speaker = Number(character?.speaker);
+    if (!Number.isFinite(speaker)) continue;
+    const part = escapeRegExp(name);
+    const after = new RegExp(`(?:${SPEECH_VERBS})\\s+(?:to\\s+)?(?:the\\s+)?${part}\\b`, 'i');
+    const before = new RegExp(`\\b${part}\\s*(?:${SPEECH_VERBS})\\b`, 'i');
+    if (after.test(value) || before.test(value)) return speaker;
+  }
+  return null;
+}
+
+/* Extract likely speaker names from dialogue tags ("hello," said Anna,
+   "yes," Anna replied). Used to auto-build a cast. */
+export function extractDialogueSpeakers(sentences = []) {
+  const counts = new Map();
+  const after = new RegExp(`(?:${SPEECH_VERBS})\\s+(?:(?:to|the|our|my|his|her|their)\\s+)?([A-Z][A-Za-z'’]+(?:\\s+[A-Z][A-Za-z'’]+){0,1})`, 'g');
+  const before = new RegExp(`(?:the\\s+)?([A-Za-z][A-Za-z'’]+(?:\\s+[A-Za-z][A-Za-z'’]+){0,1})\\s+(?:${SPEECH_VERBS})`, 'g');
+  const ignored = new Set(['he', 'she', 'it', 'they', 'we', 'you', 'i', 'the', 'and', 'but', 'then', 'this', 'that', 'there', 'here']);
+  const normalize = name => String(name).trim().toLowerCase().replace(/[’']s?$/i, '');
+  const title = name => normalize(name).replace(/\b\w/g, c => c.toUpperCase());
+  for (const entry of sentences) {
+    const text = String(entry?.text || entry || '').replace(/[\u201c\u201d]/g, '"');
+    let match;
+    after.lastIndex = 0;
+    while ((match = after.exec(text))) {
+      const name = title(match[1]);
+      if (!ignored.has(normalize(match[1]))) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    before.lastIndex = 0;
+    while ((match = before.exec(text))) {
+      const name = title(match[1]);
+      if (!ignored.has(normalize(match[1]))) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([name]) => name)
+    .filter(name => name && name.length <= 40);
+}
 /* ── Piper engine (lazy-loaded) ─────────────────────────────────── */
 /* Custom provider: official rhasspy voices + community Australian voices.
    Models are cached in IndexedDB so a downloaded voice works offline. */
@@ -1688,10 +1740,16 @@ export class SpeechEngine {
     const voiceId = tts.piperVoice;
     const voice = piperVoiceById(voiceId);
     const cast = tts.cast;
-    if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1 && isDialogueText(text)) {
-      const speaker = Number(cast.dialogueSpeaker);
-      if (Number.isFinite(speaker) && speaker >= 0) {
-        return { voiceId, speaker };
+    if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1) {
+      const character = characterSpeaker(text, cast.characters);
+      if (character != null) {
+        return { voiceId, speaker: character };
+      }
+      if (isDialogueText(text)) {
+        const speaker = Number(cast.dialogueSpeaker);
+        if (Number.isFinite(speaker) && speaker >= 0) {
+          return { voiceId, speaker };
+        }
       }
     }
     return { voiceId, speaker: Number(tts.piperSpeaker) || 0 };

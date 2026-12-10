@@ -5,12 +5,13 @@ const BUILD = document.querySelector('meta[name="app-build"]')?.content || '1.0'
 import { db } from './db.js';
 import { clearNarrationCache, narrationCacheStats } from './audiocache.js';
 import {
-  getPrefs, savePrefs, setReaderPrefs, FONTS, THEMES, DEFAULT_READER, DYSLEXIA_READER,
+  getPrefs, savePrefs, setReaderPrefs, setTtsPrefs, FONTS, THEMES, DEFAULT_READER, DYSLEXIA_READER,
 } from './prefs.js';
 import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
-  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, onPiperProgress, piperProgressLabel,
+  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueSpeakers,
+  onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,
 } from './tts.js';
@@ -623,6 +624,42 @@ function exportData(app) {
    Voice picker
    ═══════════════════════════════════════════════════════════════════ */
 
+/* Build a cast from an open book's dialogue tags: each detected speaker gets a
+   distinct LibriTTS speaker. Returns the number of characters assigned. */
+export function autoCastCharacters(reader) {
+  if (!reader) return 0;
+  const entries = reader.bookTimeline?.entries || [];
+  if (!entries.length) return 0;
+  const tts = getPrefs().tts;
+  const voice = piperVoiceById(tts.piperVoice);
+  if (!voice || voice.num_speakers <= 1) return 0;
+  const names = extractDialogueSpeakers(entries).slice(0, 12);
+  if (!names.length) return 0;
+  const speakers = Object.values(voice.speaker_id_map || {}).map(Number).sort((a, b) => a - b);
+  const used = new Set([Number(tts.piperSpeaker) || 0, Number(tts.cast?.dialogueSpeaker) || 1]);
+  let fallbackIndex = 0;
+  const pick = () => {
+    for (const id of speakers) if (!used.has(id)) { used.add(id); return id; }
+    return speakers[fallbackIndex++ % Math.max(1, speakers.length)] ?? 0;
+  };
+  const characters = names.map(name => ({ name, speaker: pick() }));
+  const currentDialogue = Number(tts.cast?.dialogueSpeaker);
+  const dialogue = Number.isFinite(currentDialogue)
+    ? currentDialogue
+    : (speakers.find(id => id !== Number(tts.piperSpeaker)) ?? 1);
+  setTtsPrefs({
+    piperSpeaker: Number(tts.piperSpeaker) || 0,
+    cast: {
+      enabled: true,
+      voiceId: voice.id,
+      narratorSpeaker: Number(tts.piperSpeaker) || 0,
+      dialogueSpeaker: dialogue,
+      characters,
+    },
+  });
+  return characters.length;
+}
+
 export async function openVoiceModal({ onSaved } = {}) {
   window.lumen?.pauseTTS?.();
   stopPreview();
@@ -836,7 +873,7 @@ export async function openVoiceModal({ onSaved } = {}) {
     if (!wrap) return;
     const v = piperVoiceById(draft.piperVoice);
     if (!v || v.num_speakers <= 1) {
-      wrap.innerHTML = `<div class="cast-hint">${icon('headphones')} Choose <strong>LibriVox Medium</strong> or <strong>Studio</strong> to use a second voice for quoted dialogue.</div>`;
+      wrap.innerHTML = `<div class="cast-hint">${icon('headphones')} Choose <strong>LibriVox Medium</strong> or <strong>Studio</strong> to use separate voices for narration, dialogue and characters.</div>`;
       return;
     }
     const entries = Object.entries(v.speaker_id_map || {}).sort((a, b) => Number(a[1]) - Number(b[1]));
@@ -847,29 +884,38 @@ export async function openVoiceModal({ onSaved } = {}) {
         ? `Voice ${text.replace(/^p/i, '')}`
         : text.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     };
+    if (!Array.isArray(draft.cast.characters)) draft.cast.characters = [];
     const narrator = Number(draft.piperSpeaker) || 0;
     let dialogue = Number(draft.cast?.dialogueSpeaker);
     if (!Number.isFinite(dialogue)) dialogue = list.find(([, id]) => Number(id) !== narrator)?.[1] ?? narrator;
     const enabled = draft.cast?.enabled === true && draft.cast.voiceId === draft.piperVoice;
     if (draft.cast) draft.cast.enabled = enabled;
+    const speakerOptions = selected => list.map(([name, id]) =>
+      `<option value="${Number(id)}" ${Number(id) === Number(selected) ? 'selected' : ''}>${esc(label(name))}</option>`).join('');
     wrap.innerHTML = `<div class="cast-panel">
       <label class="switch">
         <input type="checkbox" id="vmCast" ${enabled ? 'checked' : ''}>
-        <span class="track"></span><span class="switch-label">Use a second voice for quoted dialogue</span>
+        <span class="track"></span><span class="switch-label">Use separate voices for dialogue</span>
       </label>
       <div id="castControls" ${enabled ? '' : 'hidden'}>
         <label class="cast-label">Dialogue speaker
-          <select class="select" id="vmCastSpeaker">
-            ${list.map(([name, id]) => `<option value="${Number(id)}" ${Number(id) === dialogue ? 'selected' : ''}>${esc(label(name))}</option>`).join('')}
-          </select>
+          <select class="select" id="vmCastSpeaker">${speakerOptions(dialogue)}</select>
         </label>
         <button type="button" class="btn btn-sm" data-preview-dialogue>${icon('loudhailer')} Preview dialogue</button>
-        <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker. Quoted sentences use this one.</p>
+        <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker. Quoted, untagged speech uses this one.</p>
+        <div class="cast-characters">
+          <div class="cast-char-head"><span>Character voices</span>
+            <button type="button" class="btn btn-sm" data-add-character>${icon('plus')} Add character</button>
+            <button type="button" class="btn btn-sm" data-auto-cast>${icon('sparkles')} Auto-cast</button>
+          </div>
+          <div id="castCharList"></div>
+        </div>
       </div>
     </div>`;
     const toggle = wrap.querySelector('#vmCast');
     const controls = wrap.querySelector('#castControls');
     const select = wrap.querySelector('#vmCastSpeaker');
+    const charList = wrap.querySelector('#castCharList');
     const remember = () => {
       draft.cast = {
         ...(draft.cast || {}),
@@ -878,6 +924,47 @@ export async function openVoiceModal({ onSaved } = {}) {
         narratorSpeaker: Number(draft.piperSpeaker) || 0,
         dialogueSpeaker: Number(select.value),
       };
+    };
+    const renderChars = () => {
+      const chars = draft.cast.characters || [];
+      charList.innerHTML = chars.length
+        ? chars.map((ch, i) => `<div class="cast-char-row">
+            <input class="input cast-char-name" data-char-name="${i}" value="${esc(ch.name || '')}" placeholder="Character name">
+            <select class="select cast-char-speaker" data-char-speaker="${i}">${speakerOptions(ch.speaker)}</select>
+            <button type="button" class="icon-btn" data-char-remove="${i}" aria-label="Remove character">${icon('x')}</button>
+          </div>`).join('')
+        : '<p class="hint" style="margin:0">No characters yet — add one, or tap Auto-cast on an open book.</p>';
+      charList.querySelectorAll('[data-char-name]').forEach(input => {
+        input.oninput = () => { const i = Number(input.dataset.charName); draft.cast.characters[i] = { ...draft.cast.characters[i], name: input.value }; };
+      });
+      charList.querySelectorAll('[data-char-speaker]').forEach(sel => {
+        sel.onchange = () => { const i = Number(sel.dataset.charSpeaker); draft.cast.characters[i] = { ...draft.cast.characters[i], speaker: Number(sel.value) }; };
+      });
+      charList.querySelectorAll('[data-char-remove]').forEach(btn => {
+        btn.onclick = () => { draft.cast.characters.splice(Number(btn.dataset.charRemove), 1); renderChars(); };
+      });
+    };
+    renderChars();
+    wrap.querySelector('[data-add-character]').onclick = () => {
+      const used = new Set((draft.cast.characters || []).map(ch => Number(ch.speaker)));
+      used.add(Number(draft.piperSpeaker) || 0);
+      used.add(Number(draft.cast.dialogueSpeaker) || 1);
+      const available = list.find(([, id]) => !used.has(Number(id)));
+      const speaker = available ? Number(available[1]) : (list[0] ? Number(list[0][1]) : 0);
+      draft.cast.characters = [...(draft.cast.characters || []), { name: '', speaker }];
+      renderChars();
+    };
+    wrap.querySelector('[data-auto-cast]').onclick = () => {
+      const reader = window.lumen?.reader;
+      if (!reader || reader.mode !== 'reflow') { toast('Open a book first to auto-cast its characters.', 'info'); return; }
+      const count = autoCastCharacters(reader);
+      if (!count) { toast('That book has no tagged dialogue to cast. Choose a LibriVox voice first.', 'info'); return; }
+      draft.cast = { ...getPrefs().tts.cast, characters: [...(getPrefs().tts.cast.characters || [])] };
+      toggle.checked = true;
+      controls.hidden = false;
+      select.value = String(draft.cast.dialogueSpeaker);
+      renderChars();
+      toast(`Cast ready for ${count} character${count === 1 ? '' : 's'}.`, 'ok');
     };
     toggle.onchange = () => {
       remember();
@@ -1101,6 +1188,9 @@ export async function openVoiceModal({ onSaved } = {}) {
         voiceId: draft.piperVoice,
         narratorSpeaker: Number(draft.piperSpeaker) || 0,
         dialogueSpeaker: dialogue,
+        characters: (draft.cast?.characters || [])
+          .filter(ch => ch?.name && String(ch.name).trim())
+          .map(ch => ({ name: String(ch.name).trim(), speaker: Number(ch.speaker) || 0 })),
       };
     } else {
       draft.cast = { ...(draft.cast || {}), enabled: false };

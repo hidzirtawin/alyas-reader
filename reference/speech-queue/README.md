@@ -123,6 +123,8 @@ const queue = new SpeechQueue({
   audio,               // optional existing HTMLAudioElement (reuse one per player)
   chunkChars = 320,    // max characters per synthesis request
   lookahead = 8,       // chunks generated ahead
+  normalize = true,    // expand currency, titles, URLs/markdown before synthesis
+  sentencePauseMs = 150, // silence between sentences (not between chunks)
   rate = 1,            // playbackRate, 0.5–3
   volume = 1,
   voice = '',          // included in the cache key and passed to synthesize()
@@ -149,6 +151,7 @@ Methods:
 - `seek(index, fraction = 0)`
 - `stop({ reset = true })`
 - `setRate(rate)`, `setVolume(volume)`, `setVoice(voice)`
+- `preview(text, { voice, rate, volume, duck })`, `stopPreview()`
 - `destroy()`
 - `state`, `index`, `total`, `current`
 
@@ -217,6 +220,67 @@ To start over intentionally, pass `resume: false` to `load()`, or call
 
 The `onResume({ index, total, fraction, time })` callback fires when a saved
 position is found, so you can show “Resuming at 3:21” before playback starts.
+
+## Text normalization and pauses
+
+Before splitting, the queue runs `normalize-text.js`:
+
+- `RM 1,200` → “1,200 ringgit”; `$`, `£`, `€` → dollars/pounds/euros
+- `25%` → “25 percent”
+- `Dr`, `Mr`, `Mrs`, `Ms`, `vs`, `etc`, `e.g`, `i.e` expanded
+- URLs, emails, markdown links/emphasis/code fences and HTML tags removed
+- repeated whitespace collapsed
+
+Set `normalize: false` if your source is already clean. The original text is
+still what your page displays; only the synthesis string changes.
+
+`sentencePauseMs` (default 150 ms) is inserted when crossing a sentence
+boundary, not between chunks of the same sentence. Set it to `0` for gapless
+narration.
+
+## Voice preview
+
+`preview()` synthesizes and plays a sample on a **separate** audio element, so
+it does not change the article queue. If the article is playing, `duck: true`
+(the default) lowers its volume to 15% for the sample and restores it on end.
+
+```js
+await queue.preview('This is how this voice sounds.', { voice: 'angus' });
+queue.stopPreview();
+```
+
+The voice string is passed to `synthesize(..., { voice })`, so the same call
+works for Piper, a Cloudflare Worker, or a voice menu that switches providers.
+
+## Exporting MP3 (separate from playback)
+
+The queue plays WAV/MP3 blobs; export is a separate step. For 96 kbps with EBU
+R128 loudness normalization, the usual ffmpeg command is:
+
+```bash
+ffmpeg -i narration.wav \
+  -af loudnorm=I=-16:TP=-1.5:LRA=11 \
+  -c:a libmp3lame -b:a 96k narration.mp3
+```
+
+Use `-16` LUFS for streaming/podcast-style output; use `-19` for a mono
+audiobook or `-23` for broadcast EBU R128. Two-pass `loudnorm` is more accurate
+for long files. In a browser-only pipeline, use ffmpeg.wasm or normalize with
+an RMS/peak gain pass before the LAME encoder.
+
+## Voices (Kokoro, Supertonic, LibriTTS)
+
+The queue is voice-agnostic. A voice is just a string passed to
+`synthesize`/your Worker. Kokoro-82M and Supertonic are **separate model
+runtimes or APIs**, not Piper catalog entries:
+
+- Local: run the model in a Web Worker (ONNX/WebGPU) and return a `Blob`.
+- Remote: accept `{ text, voice }` in your Cloudflare Worker and route to the
+  provider/model. The queue's cache key includes the voice string.
+
+For LibriTTS, the Piper catalog in Alya's Reader already has the medium model;
+a high/studio model is another catalog entry and a desktop/phone selection rule,
+not a queue change.
 
 ## Tuning
 

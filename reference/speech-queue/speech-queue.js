@@ -16,6 +16,8 @@
  * See README.md for Piper and Cloudflare examples.
  */
 
+import { normalizeForSpeech } from './text-normalize.js';
+
 const DEFAULT_MIME = 'audio/mpeg';
 const VERSION = 'v1';
 
@@ -63,10 +65,13 @@ export function chunkSentence(sentence = '', maxChars = 320) {
   return out;
 }
 
-export function buildSegments(input, { chunkChars = 320 } = {}) {
-  const sentences = Array.isArray(input)
-    ? input.map(String).map(s => s.trim()).filter(Boolean)
-    : splitSentences(input);
+export function buildSegments(input, { chunkChars = 320, normalize = true } = {}) {
+  const source = normalize
+    ? (Array.isArray(input) ? input.map(item => normalizeForSpeech(item)).join('\n') : normalizeForSpeech(input))
+    : input;
+  const sentences = Array.isArray(source)
+    ? source.map(String).map(s => s.trim()).filter(Boolean)
+    : splitSentences(source);
   const segments = [];
   sentences.forEach((sentence, sentenceIndex) => {
     for (const text of chunkSentence(sentence, chunkChars)) {
@@ -120,6 +125,8 @@ export class SpeechQueue {
     audio = null,
     chunkChars = 320,
     lookahead = 8,
+    normalize = true,
+    sentencePauseMs = 150,
     rate = 1,
     volume = 1,
     voice = '',
@@ -149,6 +156,8 @@ export class SpeechQueue {
     this._providedAudio = !!audio;
     this.chunkChars = Math.max(80, Number(chunkChars) || 320);
     this.lookahead = Math.max(1, Number(lookahead) || 8);
+    this.normalize = normalize !== false;
+    this.sentencePauseMs = Math.max(0, Number(sentencePauseMs) || 0);
     this.rate = clamp(rate, 0.5, 3);
     this.volume = clamp(volume, 0, 1);
     this.voice = voice;
@@ -187,6 +196,7 @@ export class SpeechQueue {
     this._currentKey = '';
     this._errorStreak = 0;
     this._retryTimer = null;
+    this._gapTimer = null;
     this._loadStartedAt = 0;
     this._lastProgressAt = 0;
     this._fraction = 0;
@@ -247,7 +257,7 @@ export class SpeechQueue {
     if (resume === false) this._clearResume();
     const useResume = resume == null ? this.resume : resume !== false;
     const saved = start == null && useResume ? this._readResume() : null;
-    const { sentences, segments } = buildSegments(input, { chunkChars: this.chunkChars });
+    const { sentences, segments } = buildSegments(input, { chunkChars: this.chunkChars, normalize: this.normalize });
     this.sentences = sentences;
     this.segments = segments;
     const target = start == null ? (saved?.index ?? 0) : start;
@@ -301,6 +311,7 @@ export class SpeechQueue {
 
   pause() {
     if (this.state !== 'loading' && this.state !== 'playing') return;
+    this._clearGap();
     this._saveResume(true);
     this._disarmGestureResume();
     this._wantPlaying = false;
@@ -317,6 +328,7 @@ export class SpeechQueue {
 
   next() {
     if (!this.segments.length) return;
+    this._clearGap();
     this._errorStreak = 0;
     this._wantPlaying = true;
     this._start(Math.min(this.index + 1, this.segments.length - 1));
@@ -324,6 +336,7 @@ export class SpeechQueue {
 
   prev() {
     if (!this.segments.length) return;
+    this._clearGap();
     this._errorStreak = 0;
     this._wantPlaying = true;
     this._start(Math.max(this.index - 1, 0));
@@ -332,6 +345,7 @@ export class SpeechQueue {
   seek(index, fraction = 0) {
     if (!this.segments.length) return;
     this._fraction = clamp(fraction, 0, 0.999);
+    this._clearGap();
     this._errorStreak = 0;
     this._resetRunner();
     this._inFlight.clear();
@@ -340,6 +354,7 @@ export class SpeechQueue {
   }
 
   stop({ reset = true, silent = false } = {}) {
+    this._clearGap();
     this._saveResume(true);
     this._disarmGestureResume();
     this._wantPlaying = false;
@@ -365,6 +380,75 @@ export class SpeechQueue {
     if (!silent) this._setState('idle');
   }
 
+  /* Speak a sample with a different voice without touching the article
+     queue. If the article is playing, duck its volume to 15% for the sample
+     and restore it when the sample ends. */
+  async preview(text = 'This is how this voice sounds.', {
+    voice = this.voice,
+    rate = this.rate,
+    volume = this.volume,
+    duck = true,
+  } = {}) {
+    this.stopPreview();
+    const token = ++this._previewToken;
+    const controller = new AbortController();
+    this._previewController = controller;
+    const blend = duck && this.audio && !this.audio.paused ? this.audio.volume : null;
+    this._previewBlend = blend;
+    if (blend != null) {
+      try { this.audio.volume = Math.max(0, Math.min(1, this.volume * 0.15)); } catch {}
+    }
+    try {
+      const result = await this.synthesize(text, {
+        signal: controller.signal,
+        voice,
+        key: `preview|${voice}|${text}`,
+        index: this.index,
+      });
+      if (token !== this._previewToken) return null;
+      let url = '';
+      let owned = false;
+      if (typeof result === 'string') url = result;
+      else if (result && typeof result === 'object' && result.url) url = result.url;
+      else {
+        const blob = result instanceof Blob ? result : new Blob([result], { type: this.mimeType });
+        url = URL.createObjectURL(blob);
+        owned = true;
+      }
+      const audio = new Audio(url);
+      audio.playbackRate = clamp(rate, 0.5, 3);
+      audio.volume = clamp(volume, 0, 1);
+      audio.onended = () => this.stopPreview();
+      audio.onerror = () => this.stopPreview();
+      this._previewAudio = audio;
+      if (owned) this._previewUrl = url;
+      await audio.play();
+      return { stop: () => this.stopPreview(), audio };
+    } catch (err) {
+      this.stopPreview();
+      if (err?.name !== 'AbortError') throw err;
+      return null;
+    }
+  }
+
+  stopPreview() {
+    this._previewToken = (this._previewToken || 0) + 1;
+    try { this._previewController?.abort(); } catch {}
+    this._previewController = null;
+    if (this._previewAudio) {
+      try { this._previewAudio.pause(); } catch {}
+      this._previewAudio = null;
+    }
+    if (this._previewUrl) {
+      try { URL.revokeObjectURL(this._previewUrl); } catch {}
+      this._previewUrl = null;
+    }
+    if (this._previewBlend != null && this.audio) {
+      try { this.audio.volume = this._previewBlend; } catch {}
+      this._previewBlend = null;
+    }
+  }
+
   setRate(rate) {
     this.rate = clamp(rate, 0.5, 3);
     if (this.audio) { try { this.audio.playbackRate = this.rate; } catch {} }
@@ -384,11 +468,13 @@ export class SpeechQueue {
   }
 
   destroy() {
+    this.stopPreview();
     this.stop({ reset: true, silent: true });
     clearInterval(this._watchdog);
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._onVisibility);
     if (typeof window !== 'undefined') window.removeEventListener('pagehide', this._onPageHide);
     this._disarmGestureResume();
+    this._clearGap();
     for (const entry of this._memory.values()) {
       if (entry.owned !== false) { try { URL.revokeObjectURL(entry.url); } catch {} }
     }
@@ -404,6 +490,7 @@ export class SpeechQueue {
   /* ── playback ─────────────────────────────────────────────── */
 
   async _start(index, { fraction = 0 } = {}) {
+    this._clearGap();
     const segment = this.segments[index];
     if (!segment) return;
     this.index = index;
@@ -468,6 +555,39 @@ export class SpeechQueue {
     }
   }
 
+  _clearGap() {
+    if (this._gapTimer) {
+      clearTimeout(this._gapTimer);
+      this._gapTimer = null;
+    }
+  }
+
+  _finish() {
+    this._wantPlaying = false;
+    this._setState('ended');
+    this._emitProgress();
+    this._clearResume();
+  }
+
+  _advanceWithPause() {
+    const next = this.index + 1;
+    if (next >= this.segments.length) { this._finish(); return; }
+    const current = this.segments[this.index];
+    const upcoming = this.segments[next];
+    const delay = this.sentencePauseMs > 0
+      && current?.sentenceIndex !== upcoming?.sentenceIndex
+      ? this.sentencePauseMs : 0;
+    // Move the position across the gap so a pause during the silence resumes
+    // at the next sentence rather than replaying the previous clip.
+    this.index = next;
+    if (!delay) { this._start(next); return; }
+    this._clearGap();
+    this._gapTimer = setTimeout(() => {
+      this._gapTimer = null;
+      if (this._wantPlaying) this._start(next);
+    }, delay);
+  }
+
   _armAudio(token) {
     const audio = this.audio;
     if (!audio) return;
@@ -478,14 +598,8 @@ export class SpeechQueue {
       && audio.src === src;
     audio.onended = () => {
       if (!current() || !audio.ended) return;
-      if (this.index + 1 >= this.segments.length) {
-        this._wantPlaying = false;
-        this._setState('ended');
-        this._emitProgress();
-        this._clearResume();
-        return;
-      }
-      this._start(this.index + 1);
+      if (this._gapTimer) return;
+      this._advanceWithPause();
     };
     audio.onerror = () => {
       if (!current()) return;
@@ -525,6 +639,7 @@ export class SpeechQueue {
     const delay = 600 * this._errorStreak;
     this._retryTimer = setTimeout(() => {
       this._retryTimer = null;
+    this._gapTimer = null;
       if (this._wantPlaying) this._start(this.index, { fraction: this._fraction });
     }, delay);
   }
@@ -533,14 +648,14 @@ export class SpeechQueue {
     if (this._retryTimer) {
       clearTimeout(this._retryTimer);
       this._retryTimer = null;
+    this._gapTimer = null;
     }
   }
 
   _tickWatchdog() {
     if (this.state === 'playing' && this.audio) {
       if (this.audio.ended) {
-        if (this.index + 1 < this.segments.length) this._start(this.index + 1);
-        else { this._wantPlaying = false; this._setState('ended'); }
+        if (!this._gapTimer) this._advanceWithPause();
       } else if (this.audio.paused) {
         this._armAudio(this._token);
         this.audio.play().catch(err => this._playFailed(err));

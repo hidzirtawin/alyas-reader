@@ -78,6 +78,9 @@ document.getElementById('play').onclick = () => queue.play();
 document.getElementById('pause').onclick = () => queue.pause();
 document.getElementById('prev').onclick = () => queue.prev();
 document.getElementById('next').onclick = () => queue.next();
+document.getElementById('preview').onclick = () => {
+  queue.preview('This is how this voice sounds.');
+};
 document.getElementById('stop').onclick = () => {
   queue.stop();
   segment.textContent = '';

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeechQueue demo</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.6 system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 18px; }
+  h1 { font-size: 20px; }
+  textarea { width: 100%; min-height: 150px; font: inherit; padding: 10px; box-sizing: border-box; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+  button { font: inherit; padding: 7px 12px; cursor: pointer; }
+  #status { font-variant-numeric: tabular-nums; color: #666; }
+  #banner { display: none; padding: 10px 12px; border-radius: 8px; background: #fff3cd; color: #4a3b00; margin: 12px 0; }
+  #banner.show { display: block; }
+  #progress { height: 6px; border-radius: 99px; background: #ddd; overflow: hidden; margin: 10px 0; }
+  #progress i { display: block; height: 100%; width: 0; background: #b9542f; }
+  #segment { min-height: 3em; padding: 10px; border-left: 3px solid #b9542f; background: #f7f2ea; }
+</style>
+</head>
+<body>
+<h1>SpeechQueue demo</h1>
+<p>This uses a fake tone generator, so you can test the queue, look-ahead, pause, seek and autoplay recovery without any TTS service.</p>
+<textarea id="text">The morning train was late, so she walked to the end of the platform and watched the light change over the rooftops.
+
+A newspaper flapped against the railing. Somewhere below, a porter called out a station name she did not recognise.
+
+She opened the book she had brought and read the same paragraph twice without taking in a word of it. The platform clock clicked forward.
+
+When the train finally arrived, it was almost empty. She chose a window seat, put her bag beside her, and let the city slide away.</textarea>
+<div class="row">
+  <button id="load">Load</button>
+  <button id="play">Play</button>
+  <button id="pause">Pause</button>
+  <button id="prev">Previous</button>
+  <button id="next">Next</button>
+  <button id="stop">Stop</button>
+  <label>Rate <input id="rate" type="range" min="0.5" max="2" step="0.05" value="1"></label>
+  <span id="rateOut">1×</span>
+</div>
+<div id="banner">Autoplay was blocked. <button id="resume">Tap to resume</button></div>
+<div id="progress"><i></i></div>
+<div id="status">idle</div>
+<div id="segment"></div>
+<script type="module" src="./demo.js"></script>
+</body>
+</html>

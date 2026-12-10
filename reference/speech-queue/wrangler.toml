@@ -1,0 +1,11 @@
+name = "newreader-tts"
+main = "cloudflare-worker.js"
+compatibility_date = "2026-12-01"
+
+[ai]
+binding = "AI"
+
+# Set these in the Cloudflare dashboard or with `wrangler secret put`:
+# [vars]
+# ALLOWED_ORIGIN = "https://your-reader.example"
+# TTS_TOKEN = "a-long-random-token"

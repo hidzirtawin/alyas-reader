@@ -87,6 +87,19 @@ function isAutoplayBlocked(err) {
     || /not allowed|autoplay|user gesture|user agent/i.test(String(err?.message || ''));
 }
 
+function defaultStorage() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const storage = window.localStorage;
+    const probe = '__speech_queue_probe__';
+    storage.setItem(probe, '1');
+    storage.removeItem(probe);
+    return storage;
+  } catch {
+    return null;
+  }
+}
+
 
 export class SpeechQueue {
   constructor({
@@ -105,6 +118,12 @@ export class SpeechQueue {
     loadTimeoutMs = 60000,
     maxRetries = 2,
     mediaSession = null,
+    resumeKey = '',
+    resume = true,
+    autoResumeOnGesture = true,
+    storage = null,
+    saveIntervalMs = 3000,
+    onResume = () => {},
     onState = () => {},
     onSegment = () => {},
     onProgress = () => {},
@@ -127,8 +146,18 @@ export class SpeechQueue {
     this.loadTimeoutMs = Math.max(5000, Number(loadTimeoutMs) || 60000);
     this.maxRetries = Math.max(0, Number(maxRetries) || 0);
     this.mediaSessionInfo = mediaSession;
+    this.resumeKey = resumeKey;
+    this.resume = resume !== false;
+    this.autoResumeOnGesture = autoResumeOnGesture !== false;
+    this.storage = storage || defaultStorage();
+    this.saveIntervalMs = Math.max(750, Number(saveIntervalMs) || 3000);
+    this._lastSave = 0;
+    this._resumeFraction = 0;
+    this._gestureArmed = false;
+    this._gestureHandler = null;
 
     this.onState = onState;
+    this.onResume = onResume;
     this.onSegment = onSegment;
     this.onProgress = onProgress;
     this.onBlocked = onBlocked;
@@ -157,6 +186,13 @@ export class SpeechQueue {
     this._currentJob = null;
 
     this._watchdog = setInterval(() => this._tickWatchdog(), Math.max(500, Number(watchdogMs) || 2000));
+    this._onVisibility = () => {
+      if (document.visibilityState === 'hidden') this._saveResume(true);
+      else if (this._wantPlaying && this.state === 'blocked') this.play();
+    };
+    this._onPageHide = () => this._saveResume(true);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this._onVisibility);
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', this._onPageHide);
   }
 
   get total() { return this.segments.length; }
@@ -186,23 +222,42 @@ export class SpeechQueue {
     return audio;
   }
 
-  load(input, { start = 0, autoplay = false } = {}) {
+  load(input, { start = null, autoplay = false, resumeKey = null, resume = null } = {}) {
     this.stop({ reset: true, silent: true });
+    if (resumeKey != null) this.resumeKey = String(resumeKey);
+    const useResume = resume == null ? this.resume : resume !== false;
+    const saved = start == null && useResume ? this._readResume() : null;
     const { sentences, segments } = buildSegments(input, { chunkChars: this.chunkChars });
     this.sentences = sentences;
     this.segments = segments;
-    this.index = clamp(start, 0, Math.max(0, segments.length - 1));
+    const target = start == null ? (saved?.index ?? 0) : start;
+    const fraction = start == null ? clamp(saved?.fraction || 0, 0, 0.999) : 0;
+    this.index = clamp(target, 0, Math.max(0, segments.length - 1));
+    this._resumeFraction = fraction;
+    this._fraction = 0;
     this._errorStreak = 0;
     this._setState('idle');
     if (segments.length) {
       const segment = segments[this.index];
       try { this.onSegment({ index: this.index, total: segments.length, text: segment.text, sentenceIndex: segment.sentenceIndex }); } catch {}
     }
+    if (saved && start == null) {
+      try {
+        this.onResume({
+          index: this.index,
+          total: segments.length,
+          fraction,
+          time: saved.time || 0,
+          updatedAt: saved.updatedAt || 0,
+        });
+      } catch {}
+    }
     if (autoplay && segments.length) this.play();
   }
 
   play() {
     if (!this.segments.length) return;
+    this._disarmGestureResume();
     if (this.state === 'ended') this.index = 0;
     const audio = this.audio;
     const resumable = audio?.src && !audio.ended && this._src === audio.src
@@ -215,11 +270,15 @@ export class SpeechQueue {
       return;
     }
     this._wantPlaying = true;
-    this._start(this.index, { fraction: this._fraction });
+    const fraction = this._resumeFraction || this._fraction || 0;
+    this._resumeFraction = 0;
+    this._start(this.index, { fraction });
   }
 
   pause() {
     if (this.state !== 'loading' && this.state !== 'playing') return;
+    this._saveResume(true);
+    this._disarmGestureResume();
     this._wantPlaying = false;
     this._token++;
     this._stopRetry();
@@ -257,6 +316,8 @@ export class SpeechQueue {
   }
 
   stop({ reset = true, silent = false } = {}) {
+    this._saveResume(true);
+    this._disarmGestureResume();
     this._wantPlaying = false;
     this._token++;
     this._stopRetry();
@@ -301,6 +362,9 @@ export class SpeechQueue {
   destroy() {
     this.stop({ reset: true, silent: true });
     clearInterval(this._watchdog);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this._onVisibility);
+    if (typeof window !== 'undefined') window.removeEventListener('pagehide', this._onPageHide);
+    this._disarmGestureResume();
     for (const entry of this._memory.values()) {
       if (entry.owned !== false) { try { URL.revokeObjectURL(entry.url); } catch {} }
     }
@@ -372,6 +436,7 @@ export class SpeechQueue {
       this._errorStreak = 0;
       this._setState('playing');
       this._emitProgress();
+      this._saveResume(true);
       this._prefetch();
       this._updateMediaSession();
     } catch (err) {
@@ -393,6 +458,7 @@ export class SpeechQueue {
         this._wantPlaying = false;
         this._setState('ended');
         this._emitProgress();
+        this._clearResume();
         return;
       }
       this._start(this.index + 1);
@@ -408,6 +474,7 @@ export class SpeechQueue {
       // Keep the clip and the element. The next tap resumes this exact audio.
       this._setState('blocked');
       this._wantPlaying = true;
+      this._armGestureResume();
       try { this.onBlocked(err); } catch {}
       return;
     }
@@ -467,6 +534,7 @@ export class SpeechQueue {
   _emitProgress() {
     const audio = this.audio;
     if (!audio) return;
+    this._saveResume();
     try {
       this.onProgress({
         index: this.index,
@@ -476,6 +544,79 @@ export class SpeechQueue {
         state: this.state,
       });
     } catch {}
+  }
+
+  /* ── resume ────────────────────────────────────────────────── */
+
+  _readResume(key = this.resumeKey) {
+    if (!key || !this.storage) return null;
+    try {
+      const raw = JSON.parse(this.storage.getItem(key) || 'null');
+      if (!raw || !Number.isInteger(raw.index)) return null;
+      if (raw.updatedAt && Date.now() - raw.updatedAt > 30 * 24 * 60 * 60 * 1000) return null;
+      return {
+        index: Math.max(0, raw.index),
+        fraction: clamp(raw.fraction || 0, 0, 0.999),
+        time: Math.max(0, Number(raw.time) || 0),
+        updatedAt: Number(raw.updatedAt) || 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  _saveResume(force = false) {
+    const key = this.resumeKey;
+    if (!key || !this.storage || !this.segments.length) return;
+    const now = Date.now();
+    if (!force && now - this._lastSave < this.saveIntervalMs) return;
+    const audio = this.audio;
+    const duration = audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const time = duration ? audio.currentTime || 0 : 0;
+    const fraction = duration
+      ? clamp(time / duration, 0, 0.999)
+      : clamp(this._resumeFraction || this._fraction || 0, 0, 0.999);
+    this._lastSave = now;
+    try {
+      this.storage.setItem(key, JSON.stringify({
+        index: this.index,
+        fraction,
+        time,
+        total: this.segments.length,
+        updatedAt: now,
+      }));
+    } catch {}
+  }
+
+  _clearResume() {
+    if (!this.resumeKey || !this.storage) return;
+    try { this.storage.removeItem(this.resumeKey); } catch {}
+  }
+
+  _armGestureResume() {
+    if (!this.autoResumeOnGesture || this._gestureArmed || typeof document === 'undefined') return;
+    this._gestureArmed = true;
+    const handler = event => {
+      const target = event.target;
+      if (target?.closest?.('button, a, input, select, textarea, [role="button"], [data-speech-no-autoresume]')) return;
+      this._disarmGestureResume();
+      this.play();
+    };
+    this._gestureHandler = handler;
+    for (const type of ['pointerdown', 'touchstart', 'keydown']) {
+      document.addEventListener(type, handler, { capture: true, passive: true });
+    }
+  }
+
+  _disarmGestureResume() {
+    if (!this._gestureArmed) return;
+    this._gestureArmed = false;
+    const handler = this._gestureHandler;
+    this._gestureHandler = null;
+    if (!handler || typeof document === 'undefined') return;
+    for (const type of ['pointerdown', 'touchstart', 'keydown']) {
+      document.removeEventListener(type, handler, { capture: true });
+    }
   }
 
   /* ── generation ───────────────────────────────────────────── */

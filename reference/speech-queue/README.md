@@ -132,7 +132,12 @@ const queue = new SpeechQueue({
   loadTimeoutMs = 60000,
   maxRetries = 2,
   mediaSession = null, // { title, artist, album, artwork } or ({ index, total }) => ...
-  onState, onSegment, onProgress, onBlocked, onError,
+  resumeKey = '',      // stable id for the article, e.g. article:123 or its URL
+  resume = true,       // restore the saved chunk on load()
+  autoResumeOnGesture = true, // after a blocked play, resume on the next tap/key
+  storage = null,      // localStorage by default; pass sessionStorage or a custom adapter
+  saveIntervalMs = 3000,
+  onState, onSegment, onProgress, onBlocked, onError, onResume,
 });
 ```
 
@@ -154,6 +159,50 @@ Callbacks:
 - `onProgress({ index, total, position, duration, state })`
 - `onBlocked()` — show your tap-to-resume UI and call `queue.play()` on tap
 - `onError(err)` — log or show a small alert
+
+## Auto-resume
+
+Autoresume works on three levels:
+
+1. **Reload / return later** — give the article a stable `resumeKey`. The queue
+   saves `{ index, fraction, time }` while playing, when paused, on `stop`,
+   and on `pagehide`. Call `load()` with the same key and it restores the
+   chunk and position.
+
+   ```js
+   queue.load(articleText, {
+     resumeKey: `article:${article.id}`,
+     autoplay: true,       // try to continue right away
+   });
+   ```
+
+   If the browser blocks autoplay, the position is still restored. The first
+   tap or key press resumes (see below).
+
+2. **Blocked autoplay** — when `audio.play()` rejects with `NotAllowedError`,
+   the queue pauses at that clip and arms a one-time `pointerdown` /
+   `touchstart` / `keydown` listener. The next interaction (outside a button,
+   link or form field) resumes the same clip. Buttons can still handle their
+   own actions; mark anything that should not auto-resume with
+   `data-speech-no-autoresume`.
+
+3. **Returning to the tab** — on `visibilitychange` back to visible, if the
+   queue was blocked it tries `play()` again and re-arms the gesture fallback
+   if the browser still refuses.
+
+The queue never stores the article text, only the position. Use a key that
+changes when the article content or voice changes, or include a version in the
+key:
+
+```js
+resumeKey: `article:${article.id}:v${article.updatedAt}:${voice}`
+```
+
+To start over intentionally, pass `resume: false` to `load()`, or call
+`queue.stop({ reset: true })` and then `load()` with `resume: false`.
+
+The `onResume({ index, total, fraction, time })` callback fires when a saved
+position is found, so you can show “Resuming at 3:21” before playback starts.
 
 ## Tuning
 

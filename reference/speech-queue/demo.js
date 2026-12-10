@@ -50,6 +50,11 @@ const queue = new SpeechQueue({
   cache,
   chunkChars: 180,
   lookahead: 7,
+  resumeKey: 'speech-queue-demo-v1',
+  autoResumeOnGesture: true,
+  onResume({ index, total }) {
+    status.textContent = `resumed at ${index + 1} / ${total}`;
+  },
   onState(state) {
     status.textContent = `${state} · ${queue.index + 1 || 0} / ${queue.total}`;
     banner.classList.toggle('show', state === 'blocked');
@@ -67,7 +72,7 @@ const queue = new SpeechQueue({
 });
 
 document.getElementById('load').onclick = () => {
-  queue.load(text.value, { autoplay: false });
+  queue.load(text.value, { autoplay: false, resume: false });
   status.textContent = `idle · 0 / ${queue.total}`;
 };
 document.getElementById('play').onclick = () => queue.play();
@@ -86,5 +91,6 @@ document.getElementById('rate').oninput = event => {
   rateOut.textContent = `${rate.toFixed(2).replace(/0$/, '')}×`;
 };
 
-queue.load(text.value, { autoplay: false });
+const autoResume = document.getElementById('autoresume')?.checked ?? true;
+queue.load(text.value, { autoplay: autoResume, resumeKey: 'speech-queue-demo-v1' });
 window.queue = queue;

@@ -325,8 +325,12 @@ export function describeVoice() {
     const v = piperVoiceById(tts.piperVoice);
     const sp = piperSpeakerName(v, tts.piperSpeaker);
     const cast = tts.cast;
-    const two = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
-    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}${two ? ' · 2 voices' : ''}`;
+    const casted = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
+    if (casted) {
+      const distinct = new Set([tts.piperSpeaker, cast.dialogueSpeaker, ...(cast.characters || []).map(ch => ch.speaker)]).size;
+      return `Piper · ${v.name}${sp ? ` · ${sp}` : ''} · ${distinct || 2} voices`;
+    }
+    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
   }
   const v = findVoice(tts.voiceURI) || englishVoices()[0];
   return v ? `System · ${v.name}` : 'System voice';

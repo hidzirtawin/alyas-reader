@@ -55,7 +55,7 @@ const DEFAULTS = {
     autoLanguageVoice: true,
     highlight: true,
     sentencePause: 0.15,
-    cast: { enabled: false, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [] },
+    cast: { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },
   },
 };
 
@@ -102,12 +102,14 @@ function load() {
       voiceId: typeof old.cast.voiceId === 'string' ? old.cast.voiceId : '',
       narratorSpeaker: Number.isFinite(Number(old.cast.narratorSpeaker)) ? Number(old.cast.narratorSpeaker) : 0,
       dialogueSpeaker: Number.isFinite(Number(old.cast.dialogueSpeaker)) ? Number(old.cast.dialogueSpeaker) : 1,
+      auto: old.cast.auto !== false,
+      autoBookId: typeof old.cast.autoBookId === 'string' ? old.cast.autoBookId : '',
       characters: Array.isArray(old.cast.characters)
         ? old.cast.characters
             .filter(ch => ch && typeof ch.name === 'string' && ch.name.trim())
             .map(ch => ({ name: ch.name.trim(), speaker: Number.isFinite(Number(ch.speaker)) ? Number(ch.speaker) : 0 }))
         : [],
-    } : { enabled: false, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [] },
+    } : { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },
   };
   return merged;
 }

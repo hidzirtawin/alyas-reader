@@ -11,7 +11,7 @@ import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
   LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueSpeakers,
-  onPiperProgress, piperProgressLabel,
+  constrainedDevice, onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,
 } from './tts.js';
@@ -651,10 +651,53 @@ export function autoCastCharacters(reader) {
     piperSpeaker: Number(tts.piperSpeaker) || 0,
     cast: {
       enabled: true,
+      auto: tts.cast?.auto !== false,
       voiceId: voice.id,
       narratorSpeaker: Number(tts.piperSpeaker) || 0,
       dialogueSpeaker: dialogue,
+      autoBookId: reader?.bookId || '',
       characters,
+    },
+  });
+  return characters.length;
+}
+
+/* Auto-cast when Listen starts: if the book has tagged dialogue and no cast is
+   set for it yet, switch to a multi-speaker LibriVox voice, give the narrator,
+   dialogue and detected characters distinct speakers, and enable the cast. */
+export function autoCastForBook(reader) {
+  if (!reader || reader.mode !== 'reflow') return 0;
+  const bookId = reader.bookId;
+  const tts = getPrefs().tts;
+  const cast = tts.cast || {};
+  if (cast.auto === false) return 0;
+  if (cast.autoBookId === bookId) return 0;
+  const entries = reader.bookTimeline?.entries || [];
+  const names = extractDialogueSpeakers(entries).slice(0, 12);
+  if (!names.length) return 0;
+  const current = piperVoiceById(tts.piperVoice);
+  const voice = current?.num_speakers > 1 ? current : piperVoiceById(LIBRIVOX_VOICE_ID);
+  if (!voice || voice.num_speakers <= 1) return 0;
+  const speakers = Object.values(voice.speaker_id_map || {}).map(Number).sort((a, b) => a - b);
+  const used = new Set();
+  const pick = () => {
+    for (const id of speakers) if (!used.has(id)) { used.add(id); return id; }
+    return speakers[0] ?? 0;
+  };
+  const narrator = pick();
+  const dialogue = pick();
+  const characters = names.map(name => ({ name, speaker: pick() }));
+  setTtsPrefs({
+    piperVoice: voice.id,
+    piperSpeaker: narrator,
+    cast: {
+      enabled: true,
+      auto: true,
+      voiceId: voice.id,
+      narratorSpeaker: narrator,
+      dialogueSpeaker: dialogue,
+      characters,
+      autoBookId: bookId,
     },
   });
   return characters.length;
@@ -897,6 +940,10 @@ export async function openVoiceModal({ onSaved } = {}) {
         <input type="checkbox" id="vmCast" ${enabled ? 'checked' : ''}>
         <span class="track"></span><span class="switch-label">Use separate voices for dialogue</span>
       </label>
+      <label class="switch">
+        <input type="checkbox" id="vmCastAuto" ${draft.cast?.auto !== false ? 'checked' : ''}>
+        <span class="track"></span><span class="switch-label">Auto-cast each new book</span>
+      </label>
       <div id="castControls" ${enabled ? '' : 'hidden'}>
         <label class="cast-label">Dialogue speaker
           <select class="select" id="vmCastSpeaker">${speakerOptions(dialogue)}</select>
@@ -924,6 +971,10 @@ export async function openVoiceModal({ onSaved } = {}) {
         narratorSpeaker: Number(draft.piperSpeaker) || 0,
         dialogueSpeaker: Number(select.value),
       };
+    };
+    const autoSwitch = wrap.querySelector('#vmCastAuto');
+    autoSwitch.onchange = () => {
+      draft.cast = { ...(draft.cast || {}), auto: autoSwitch.checked };
     };
     const renderChars = () => {
       const chars = draft.cast.characters || [];
@@ -1185,15 +1236,22 @@ export async function openVoiceModal({ onSaved } = {}) {
       }
       draft.cast = {
         enabled: castOn,
+        auto: draft.cast?.auto !== false,
         voiceId: draft.piperVoice,
         narratorSpeaker: Number(draft.piperSpeaker) || 0,
         dialogueSpeaker: dialogue,
+        autoBookId: typeof draft.cast?.autoBookId === 'string' ? draft.cast.autoBookId : '',
         characters: (draft.cast?.characters || [])
           .filter(ch => ch?.name && String(ch.name).trim())
           .map(ch => ({ name: String(ch.name).trim(), speaker: Number(ch.speaker) || 0 })),
       };
     } else {
-      draft.cast = { ...(draft.cast || {}), enabled: false };
+      draft.cast = {
+        ...(draft.cast || {}),
+        enabled: false,
+        auto: draft.cast?.auto !== false,
+        autoBookId: typeof draft.cast?.autoBookId === 'string' ? draft.cast.autoBookId : '',
+      };
     }
     savePrefs({ tts: draft });
     stopPreview();

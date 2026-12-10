@@ -15,7 +15,7 @@ import {
   formatLabel, isModalOpen,
 } from './ui.js';
 import { openBookDetails } from './details.js';
-import { openVoiceModal, autoCastCharacters } from './settings.js';
+import { openVoiceModal, autoCastCharacters, autoCastForBook } from './settings.js';
 import { openDictionary } from './dictionary.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
 import { baseLanguage, languageName, languageMatches } from './language.js';
@@ -1785,6 +1785,16 @@ async function startTTS(state, { autoplay = true, start = null, startFraction = 
     });
   }
   await ensureReflowTimeline(state);
+  // Auto-select a multi-voice cast when the book has tagged dialogue and the
+  // reader has not disabled auto-cast (the cast panel's Auto-cast switch).
+  const casted = getPrefs().tts.cast?.auto !== false ? autoCastForBook(state) : 0;
+  if (casted) {
+    state.engine?.setVoiceOverride?.(null);
+    applyBookVoice(state);
+    updateReaderVoiceChip(state);
+    updateVoiceLabel(state);
+    toast(`Multiple voices on: narrator, dialogue and ${casted} character${casted === 1 ? '' : 's'} (${piperVoiceById(getPrefs().tts.piperVoice)?.name || 'LibriVox'}).`, 'ok', { duration: 6000 });
+  }
   const chapterSentences = buildChapterSentences(state);
   const bookSentences = buildBookSentences(state);
   const sentences = bookSentences || chapterSentences;
@@ -2313,8 +2323,9 @@ function updateReaderVoiceChip(state) {
       const v = piperVoiceById(tts.piperVoice);
       const sp = piperSpeakerName(v, tts.piperSpeaker);
       const cast = tts.cast;
-      const two = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
-      label = `Piper · ${v.name}${sp ? ` · ${sp}` : ''}${two ? ' · 2 voices' : ''}`;
+      const casted = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
+      const distinct = casted ? new Set([tts.piperSpeaker, cast.dialogueSpeaker, ...(cast.characters || []).map(ch => ch.speaker)]).size : 0;
+      label = `Piper · ${v.name}${sp ? ` · ${sp}` : ''}${casted && distinct ? ` · ${distinct} voices` : ''}`;
     }
   }
   refs.readerVoiceChip.innerHTML = `${icon(tts.enabled ? 'volume' : 'mute')}<span>${esc(label)}</span>`;

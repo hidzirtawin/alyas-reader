@@ -2118,14 +2118,36 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
 .lv-foot-note { font-size: 10px; color: var(--ink-3); }
 
 .lv-mini {
-  position: fixed; z-index: 76; left: 50%; bottom: 34px;
-  transform: translateX(-50%); width: min(94vw, 560px);
+  /* Centred with margin auto, not a translate: the entrance animation's
+     transform would override translateX(-50%) and push the bar off-screen. */
+  position: fixed; z-index: 76; left: 12px; right: 12px; bottom: 34px;
+  margin-inline: auto; width: min(94vw, 560px);
   display: flex; align-items: center; gap: 6px;
-  padding: 7px 9px 9px; border-radius: 14px;
+  padding: 7px 9px 10px; border-radius: 16px;
   background: var(--surface); border: 1px solid var(--line-strong);
   box-shadow: 0 18px 48px -18px rgba(20, 14, 6, .5);
   animation: toast-in .22s var(--ease) both;
 }
+.lv-mini-controls { display: flex; align-items: center; gap: 4px; flex: none; }
+.lv-mini-seek {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  width: 44px; height: 44px; padding: 4px 0 3px; border-radius: 50%;
+  border: 1px solid var(--line); background: transparent; color: var(--ink-2);
+  font: inherit; cursor: pointer;
+}
+.lv-mini-seek svg { width: 17px; height: 17px; }
+.lv-mini-seek span { font-size: 8px; font-weight: 700; line-height: 1.1; }
+.lv-mini-seek:hover { border-color: var(--accent); color: var(--accent); }
+.lv-mini-seek:active { background: var(--accent-soft); }
+.lv-mini-play {
+  display: grid; place-items: center; flex: none;
+  width: 48px; height: 48px; border-radius: 50%; border: 0;
+  background: var(--accent); color: #fff; cursor: pointer;
+  box-shadow: 0 6px 16px -6px rgba(20, 14, 6, .55);
+}
+.lv-mini-play svg { width: 20px; height: 20px; }
+.lv-mini-play:active { transform: scale(.96); }
+.lv-mini-close { flex: none; }
 .lv-mini-open {
   display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0;
   padding: 0; border: 0; background: none; text-align: left; cursor: pointer;

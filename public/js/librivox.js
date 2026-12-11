@@ -595,8 +595,14 @@ function step(delta) {
 
 function seekBy(delta) {
   const audio = state.audio;
-  if (!audio || !Number.isFinite(audio.duration)) return;
-  audio.currentTime = clamp(audio.currentTime + delta, 0, audio.duration);
+  if (!audio) return;
+  // Streamed MP3s often report an infinite duration; fall back to the
+  // section length from the catalogue metadata so +/-15s still works.
+  const limit = Number.isFinite(audio.duration) && audio.duration > 0
+    ? audio.duration
+    : (currentSection()?.seconds || 0);
+  if (!limit) return;
+  try { audio.currentTime = clamp((audio.currentTime || 0) + delta, 0, limit); } catch {}
 }
 
 function setSpeed() {
@@ -900,8 +906,12 @@ function buildMini() {
       <span class="lv-mini-art">${icon('headphones')}</span>
       <span class="lv-mini-text"><strong data-lv-mini-title></strong><span data-lv-mini-sub></span></span>
     </button>
-    <button class="icon-btn lv-mini-play" data-lv-mini-play aria-label="Play or pause"></button>
-    <button class="icon-btn" data-lv-mini-close aria-label="Stop LibriVox narration">${icon('x')}</button>
+    <div class="lv-mini-controls">
+      <button class="lv-mini-seek" data-lv-mini-back aria-label="Back 15 seconds" title="Back 15 seconds">${icon('reset')}<span>15s</span></button>
+      <button class="lv-mini-play" data-lv-mini-play aria-label="Play or pause" title="Play or pause"></button>
+      <button class="lv-mini-seek" data-lv-mini-fwd aria-label="Forward 15 seconds" title="Forward 15 seconds">${icon('refresh')}<span>15s</span></button>
+    </div>
+    <button class="icon-btn lv-mini-close" data-lv-mini-close aria-label="Stop LibriVox narration">${icon('x')}</button>
     <span class="lv-mini-progress"><i data-lv-mini-progress></i></span>`;
   node.addEventListener('click', event => {
     if (event.target.closest('[data-lv-mini-open]')) {
@@ -913,6 +923,14 @@ function buildMini() {
     }
     if (event.target.closest('[data-lv-mini-play]')) {
       togglePlay();
+      return;
+    }
+    if (event.target.closest('[data-lv-mini-back]')) {
+      seekBy(-15);
+      return;
+    }
+    if (event.target.closest('[data-lv-mini-fwd]')) {
+      seekBy(15);
       return;
     }
     if (event.target.closest('[data-lv-mini-close]')) stopLibrivox();

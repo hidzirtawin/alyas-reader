@@ -55,6 +55,7 @@ const DEFAULTS = {
     autoLanguageVoice: true,
     highlight: true,
     sentencePause: 0.15,
+    eq: { pitch: 1, depth: 1, tone: 1 },
     cast: { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },
   },
 };
@@ -97,6 +98,11 @@ function load() {
     autoLanguageVoice: old.autoLanguageVoice !== false,
     highlight: old.highlight !== false,
     sentencePause: Number.isFinite(Number(old.sentencePause)) ? Number(old.sentencePause) : 0.15,
+    eq: old.eq && typeof old.eq === 'object' ? {
+      pitch: Number.isFinite(Number(old.eq.pitch)) ? Number(old.eq.pitch) : 1,
+      depth: Number.isFinite(Number(old.eq.depth)) ? Number(old.eq.depth) : 1,
+      tone: Number.isFinite(Number(old.eq.tone)) ? Number(old.eq.tone) : 1,
+    } : { pitch: 1, depth: 1, tone: 1 },
     cast: old.cast && typeof old.cast === 'object' ? {
       enabled: old.cast.enabled === true,
       voiceId: typeof old.cast.voiceId === 'string' ? old.cast.voiceId : '',

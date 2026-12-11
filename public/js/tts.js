@@ -793,16 +793,40 @@ function awaitPiperJob(promise, idleLimitMs) {
   });
 }
 
-export async function piperGenerate(text, voiceId, speaker = null, { priority = 1, key = null } = {}) {
+function applyEqToConfig(config, eq) {
+  if (!config?.inference) return;
+  const inf = config.inference;
+  if (!config.__baseEq) {
+    config.__baseEq = {
+      length_scale: Number(inf.length_scale) || 1,
+      noise_scale: Number.isFinite(Number(inf.noise_scale)) ? Number(inf.noise_scale) : 0.667,
+      noise_w: Number.isFinite(Number(inf.noise_w)) ? Number(inf.noise_w) : 0.8,
+    };
+  }
+  const base = config.__baseEq;
+  const e = eq || {};
+  const pitch = clampNum(Number(e.pitch ?? 1) || 1, 0.7, 1.4);
+  const depth = clampNum(Number(e.depth ?? 1) || 1, 0.4, 1.6);
+  const tone = clampNum(Number(e.tone ?? 1) || 1, 0.4, 1.6);
+  inf.length_scale = clampNum(base.length_scale / pitch, 0.5, 1.6);
+  inf.noise_scale = clampNum(base.noise_scale * depth, 0, 0.9);
+  inf.noise_w = clampNum(base.noise_w * tone, 0, 0.8);
+}
+
+export async function piperGenerate(text, voiceId, speaker = null, { priority = 1, key = null, eq = null } = {}) {
   await loadPiperCatalog();
   const voice = piperVoiceById(voiceId);
   piperBusy++;
   try {
     return await enqueuePiper(async () => {
       notePiperActivity();
-      const { engine } = await getPiper();
+      const { engine, voiceProvider } = await getPiper();
       const sp = speaker == null ? (getPrefs().tts.piperSpeaker || 0) : speaker;
       emitPiperProgress({ phase: 'generating', voiceId: voice.id, voiceName: voice.name, percent: 100 });
+      // Load the voice config once here so its inference scalars can be
+      // tuned for pitch/depth/tone before the ONNX session sees them.
+      const voiceData = await voiceProvider.fetch(voice.id);
+      applyEqToConfig(Array.isArray(voiceData) ? voiceData[0] : null, eq || getPrefs().tts.eq);
       // Playback jobs are short and must not hang. Audiobook exports use long
       // batches on purpose, so give them a limit scaled to the text instead of
       // killing a slow but healthy render. The first chunk for a voice also
@@ -1762,7 +1786,8 @@ export class SpeechEngine {
   _cacheKey(text, voice = null) {
     const tts = getPrefs().tts;
     const v = voice || this._effectiveVoice(text);
-    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${text}`;
+    const eq = tts.eq || {};
+    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${eq.pitch ?? 1}|${eq.depth ?? 1}|${eq.tone ?? 1}|${text}`;
   }
 
   /* Generate upcoming text without changing the current sentence.
@@ -2015,6 +2040,7 @@ export async function previewSpeech(tts, text = 'This is how I’ll read your bo
   const blob = await piperGenerate(text, tts.piperVoice, tts.piperSpeaker, {
     priority: 0,
     key: `preview|${tts.piperVoice}|${tts.piperSpeaker || 0}|${text}`,
+    eq: tts.eq,
   });
   if (token !== previewToken) return; // cancelled while generating
 

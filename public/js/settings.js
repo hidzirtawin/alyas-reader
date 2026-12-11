@@ -709,7 +709,7 @@ export async function openVoiceModal({ onSaved } = {}) {
   await loadPiperCatalog().catch(() => {});
 
   const original = getPrefs().tts;
-  const draft = { ...original, cast: { ...(original.cast || {}) } };
+  const draft = { ...original, eq: { ...(original.eq || { pitch: 1, depth: 1, tone: 1 }) }, cast: { ...(original.cast || {}) } };
   let tab = draft.enabled ? draft.provider : 'silent';
   if (tab !== 'silent') tab = 'piper';
 
@@ -868,6 +868,10 @@ export async function openVoiceModal({ onSaved } = {}) {
       <div id="piperSpeakerWrap"></div>
       <div id="castPanel"></div>
       <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Speed</span><input class="range" id="vmRate" type="range" min="0.5" max="2" step="0.05" value="${draft.rate}"><output id="vmRateOut">${draft.rate.toFixed(2)}×</output></div>
+      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Pitch</span><input class="range" id="vmEqPitch" type="range" min="0.7" max="1.4" step="0.02" value="${draft.eq?.pitch ?? 1}"><output id="vmEqPitchOut">${(draft.eq?.pitch ?? 1).toFixed(2)}</output></div>
+      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Depth</span><input class="range" id="vmEqDepth" type="range" min="0.4" max="1.6" step="0.02" value="${draft.eq?.depth ?? 1}"><output id="vmEqDepthOut">${(draft.eq?.depth ?? 1).toFixed(2)}</output></div>
+      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Tone</span><input class="range" id="vmEqTone" type="range" min="0.4" max="1.6" step="0.02" value="${draft.eq?.tone ?? 1}"><output id="vmEqToneOut">${(draft.eq?.tone ?? 1).toFixed(2)}</output></div>
+      <p class="hint" style="margin:2px 0 8px">Pitch, depth and tone tune the voice’s Piper inference scalars (length, noise and pronunciation variation).</p>
       <div style="margin-top:14px"><button class="btn btn-sm" data-preview>${icon('loudhailer')} Download &amp; preview</button></div>
       <div class="voice-progress" id="voiceProgress" hidden>
         <span class="voice-progress-pct" id="voiceProgressPct">0%</span>
@@ -1204,6 +1208,18 @@ export async function openVoiceModal({ onSaved } = {}) {
       draft.pitch = Number(e.target.value);
       const out = tabBody.querySelector('#vmPitchOut');
       if (out) out.textContent = draft.pitch.toFixed(2);
+    } else if (id === 'vmEqPitch') {
+      draft.eq = { ...(draft.eq || {}), pitch: Number(e.target.value) };
+      const out = tabBody.querySelector('#vmEqPitchOut');
+      if (out) out.textContent = draft.eq.pitch.toFixed(2);
+    } else if (id === 'vmEqDepth') {
+      draft.eq = { ...(draft.eq || {}), depth: Number(e.target.value) };
+      const out = tabBody.querySelector('#vmEqDepthOut');
+      if (out) out.textContent = draft.eq.depth.toFixed(2);
+    } else if (id === 'vmEqTone') {
+      draft.eq = { ...(draft.eq || {}), tone: Number(e.target.value) };
+      const out = tabBody.querySelector('#vmEqToneOut');
+      if (out) out.textContent = draft.eq.tone.toFixed(2);
     } else if (id === 'vmPause') {
       draft.sentencePause = Number(e.target.value);
       body.querySelector('#vmPauseOut').textContent = `${draft.sentencePause.toFixed(2)}s`;

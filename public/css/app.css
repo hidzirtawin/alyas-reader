@@ -1533,6 +1533,18 @@ mark.hl-rose { background: color-mix(in srgb, #e0909d 36%, transparent); }
 .slider-line { display: flex; align-items: center; gap: 12px; }
 .slider-line .range { flex: 1; }
 .slider-line output { min-width: 42px; text-align: right; font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.voice-eq { margin-top: 14px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--surface-2) 45%, transparent); }
+.voice-eq-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.voice-eq-head .dim { font-weight: 400; color: var(--ink-3); }
+.eq-editor { display: flex; flex-direction: column; gap: 2px; }
+.eq-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px; }
+.eq-preset {
+  padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+  font-size: 11px; font-weight: 500; color: var(--ink-2); transition: border-color .14s, background .14s, color .14s;
+}
+.eq-preset:hover { border-color: var(--accent); color: var(--ink); }
+.eq-preset.is-active { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); font-weight: 600; }
+.eq-label { font-size: 11px; width: 64px; flex: none; color: var(--ink-3); }
 .key-row { display: flex; gap: 8px; }
 .key-row .input { flex: 1; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
 .key-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; color: var(--ok); }

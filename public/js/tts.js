@@ -7,6 +7,7 @@ import { getPrefs, setTtsPrefs } from './prefs.js';
 import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
 import { normalizeForSpeech } from './text-normalize.js';
+import { processWav, eqPostActive } from './audio-post.js';
 
 const PREFERRED = [
   'samantha', 'ava', 'serena', 'daniel', 'karen', 'moira', 'tessa', 'alex',
@@ -360,8 +361,8 @@ function escapeRegExp(value) {
 }
 
 /* If a sentence attributes its quoted speech to a known character, return that
-   character's speaker, otherwise null. */
-export function characterSpeaker(text = '', characters = []) {
+   character's cast entry (name/speaker/eq), otherwise null. */
+export function characterMatch(text = '', characters = []) {
   if (!Array.isArray(characters) || !characters.length) return null;
   const value = String(text);
   for (const character of characters) {
@@ -372,9 +373,17 @@ export function characterSpeaker(text = '', characters = []) {
     const part = escapeRegExp(name);
     const after = new RegExp(`(?:${SPEECH_VERBS})\\s+(?:to\\s+)?(?:the\\s+)?${part}\\b`, 'i');
     const before = new RegExp(`\\b${part}\\s*(?:${SPEECH_VERBS})\\b`, 'i');
-    if (after.test(value) || before.test(value)) return speaker;
+    if (after.test(value) || before.test(value)) return character;
   }
   return null;
+}
+
+/* Speaker number for a sentence attributed to a known character. */
+export function characterSpeaker(text = '', characters = []) {
+  const character = characterMatch(text, characters);
+  if (!character) return null;
+  const speaker = Number(character.speaker);
+  return Number.isFinite(speaker) ? speaker : null;
 }
 
 /* Extract likely speaker names from dialogue tags ("hello," said Anna,
@@ -793,6 +802,13 @@ function awaitPiperJob(promise, idleLimitMs) {
   });
 }
 
+function eqKey(eq) {
+  const e = eq || {};
+  return [e.pitch, e.depth, e.tone, e.semitones, e.bass, e.mid, e.treble]
+    .map(v => (Number.isFinite(Number(v)) ? Number(v) : 0).toFixed(2))
+    .join('|');
+}
+
 function applyEqToConfig(config, eq) {
   if (!config?.inference) return;
   const inf = config.inference;
@@ -805,12 +821,12 @@ function applyEqToConfig(config, eq) {
   }
   const base = config.__baseEq;
   const e = eq || {};
-  const pitch = clampNum(Number(e.pitch ?? 1) || 1, 0.7, 1.4);
-  const depth = clampNum(Number(e.depth ?? 1) || 1, 0.4, 1.6);
-  const tone = clampNum(Number(e.tone ?? 1) || 1, 0.4, 1.6);
-  inf.length_scale = clampNum(base.length_scale / pitch, 0.5, 1.6);
-  inf.noise_scale = clampNum(base.noise_scale * depth, 0, 0.9);
-  inf.noise_w = clampNum(base.noise_w * tone, 0, 0.8);
+  const pitch = clampNum(Number(e.pitch ?? 1) || 1, 0.6, 1.8);
+  const depth = clampNum(Number(e.depth ?? 1) || 1, 0.3, 1.6);
+  const tone = clampNum(Number(e.tone ?? 1) || 1, 0.3, 1.6);
+  inf.length_scale = clampNum(base.length_scale / pitch, 0.45, 1.9);
+  inf.noise_scale = clampNum(base.noise_scale * depth, 0, 1);
+  inf.noise_w = clampNum(base.noise_w * tone, 0, 0.9);
 }
 
 export async function piperGenerate(text, voiceId, speaker = null, { priority = 1, key = null, eq = null } = {}) {
@@ -822,11 +838,12 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
       notePiperActivity();
       const { engine, voiceProvider } = await getPiper();
       const sp = speaker == null ? (getPrefs().tts.piperSpeaker || 0) : speaker;
+      const eqState = eq || getPrefs().tts.eq;
       emitPiperProgress({ phase: 'generating', voiceId: voice.id, voiceName: voice.name, percent: 100 });
       // Load the voice config once here so its inference scalars can be
       // tuned for pitch/depth/tone before the ONNX session sees them.
       const voiceData = await voiceProvider.fetch(voice.id);
-      applyEqToConfig(Array.isArray(voiceData) ? voiceData[0] : null, eq || getPrefs().tts.eq);
+      applyEqToConfig(Array.isArray(voiceData) ? voiceData[0] : null, eqState);
       // Playback jobs are short and must not hang. Audiobook exports use long
       // batches on purpose, so give them a limit scaled to the text instead of
       // killing a slow but healthy render. The first chunk for a voice also
@@ -838,6 +855,17 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
         : Math.max(180000, String(text).length * 500);
       const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0), idleLimit);
       piperSessionVoice = voice.id;
+      // Apply the offline pitch/EQ pass only when the user has moved a post
+      // control; otherwise the raw neural clip is returned untouched.
+      if (eqPostActive(eqState)) {
+        try {
+          const raw = await result.file.arrayBuffer();
+          const processed = processWav(raw, eqState);
+          if (processed) return new Blob([processed], { type: 'audio/wav' });
+        } catch (err) {
+          console.warn('Voice EQ post-processing failed; using raw audio.', err);
+        }
+      }
       return result.file; // WAV Blob
     }, { priority, key });
   } catch (err) {
@@ -1762,32 +1790,33 @@ export class SpeechEngine {
   /* ── Piper audio fetch / cache ──────────────────────────────── */
   _effectiveVoice(text = '') {
     const tts = getPrefs().tts;
+    const narrEq = tts.eq || {};
     if (this.voice?.voiceId) {
-      return { voiceId: this.voice.voiceId, speaker: Number(this.voice.speaker) || 0 };
+      return { voiceId: this.voice.voiceId, speaker: Number(this.voice.speaker) || 0, eq: this.voice.eq || narrEq };
     }
     const voiceId = tts.piperVoice;
     const voice = piperVoiceById(voiceId);
     const cast = tts.cast;
     if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1) {
-      const character = characterSpeaker(text, cast.characters);
-      if (character != null) {
-        return { voiceId, speaker: character };
+      const character = characterMatch(text, cast.characters);
+      if (character) {
+        return { voiceId, speaker: Number(character.speaker) || 0, eq: character.eq || cast.eq || narrEq };
       }
       if (isDialogueText(text)) {
         const speaker = Number(cast.dialogueSpeaker);
         if (Number.isFinite(speaker) && speaker >= 0) {
-          return { voiceId, speaker };
+          return { voiceId, speaker, eq: cast.eq || narrEq };
         }
       }
     }
-    return { voiceId, speaker: Number(tts.piperSpeaker) || 0 };
+    return { voiceId, speaker: Number(tts.piperSpeaker) || 0, eq: narrEq };
   }
 
   _cacheKey(text, voice = null) {
     const tts = getPrefs().tts;
     const v = voice || this._effectiveVoice(text);
-    const eq = tts.eq || {};
-    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${eq.pitch ?? 1}|${eq.depth ?? 1}|${eq.tone ?? 1}|${text}`;
+    const eq = v.eq || tts.eq || {};
+    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${eqKey(eq)}|${text}`;
   }
 
   /* Generate upcoming text without changing the current sentence.
@@ -1878,7 +1907,7 @@ export class SpeechEngine {
         this._trimCache();
         return entry;
       }
-      const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key });
+      const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key, eq: effective.eq });
       queueClipWrite(key, blob);
       const entry = { url: URL.createObjectURL(blob), blob, key, at: Date.now() };
       this._cache.set(key, entry);

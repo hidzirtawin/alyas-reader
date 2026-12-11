@@ -5,7 +5,7 @@ const BUILD = document.querySelector('meta[name="app-build"]')?.content || '1.0'
 import { db } from './db.js';
 import { clearNarrationCache, narrationCacheStats } from './audiocache.js';
 import {
-  getPrefs, savePrefs, setReaderPrefs, setTtsPrefs, FONTS, THEMES, DEFAULT_READER, DYSLEXIA_READER,
+  getPrefs, savePrefs, setReaderPrefs, setTtsPrefs, FONTS, THEMES, DEFAULT_READER, DYSLEXIA_READER, normalizeEq,
 } from './prefs.js';
 import {
   previewSpeech, stopPreview, describeVoice,
@@ -703,13 +703,117 @@ export function autoCastForBook(reader) {
   return characters.length;
 }
 
+/* ── Voice EQ editor (shared between narrator, dialogue and characters) ── */
+
+const EQ_PRESETS = [
+  { name: 'Neutral', eq: { pitch: 1, depth: 1, tone: 1, semitones: 0, bass: 0, mid: 0, treble: 0, preset: 'Neutral' } },
+  { name: 'Deep',    eq: { pitch: 0.86, depth: 1.15, tone: 0.9,  semitones: -3, bass: 3,  mid: -1, treble: -2, preset: 'Deep' } },
+  { name: 'Warm',    eq: { pitch: 1,    depth: 1.12, tone: 0.96, semitones: 1,  bass: 2,  mid: 0,  treble: -1, preset: 'Warm' } },
+  { name: 'Bright',  eq: { pitch: 1.08, depth: 0.92, tone: 1.04, semitones: 2,  bass: -2, mid: 1,  treble: 3,  preset: 'Bright' } },
+  { name: 'Crisp',   eq: { pitch: 1.14, depth: 0.84, tone: 1.1,  semitones: 3,  bass: -3, mid: 2,  treble: 4,  preset: 'Crisp' } },
+];
+
+const EQ_FIELDS = [
+  { key: 'pitch', label: 'Pitch', sub: 'pace', min: 0.6, max: 1.8, step: 0.02, def: 1, fmt: v => v.toFixed(2) },
+  { key: 'depth', label: 'Depth', sub: 'breath', min: 0.3, max: 1.6, step: 0.02, def: 1, fmt: v => v.toFixed(2) },
+  { key: 'tone', label: 'Tone', sub: 'voicing', min: 0.3, max: 1.6, step: 0.02, def: 1, fmt: v => v.toFixed(2) },
+  { key: 'semitones', label: 'Shift', sub: 'pitch', min: -8, max: 8, step: 0.5, def: 0, fmt: v => `${v > 0 ? '+' : ''}${v.toFixed(1)} st` },
+  { key: 'bass', label: 'Bass', sub: 'low', min: -12, max: 12, step: 1, def: 0, fmt: v => `${v > 0 ? '+' : ''}${v} dB` },
+  { key: 'mid', label: 'Mid', sub: 'presence', min: -12, max: 12, step: 1, def: 0, fmt: v => `${v > 0 ? '+' : ''}${v} dB` },
+  { key: 'treble', label: 'Treble', sub: 'high', min: -12, max: 12, step: 1, def: 0, fmt: v => `${v > 0 ? '+' : ''}${v} dB` },
+];
+
+function eqEditorMarkup(eq, prefix) {
+  const presets = EQ_PRESETS.map((p, i) =>
+    `<button type="button" class="eq-preset${eq?.preset === p.name ? ' is-active' : ''}" data-preset-i="${i}">${esc(p.name)}</button>`).join('');
+  const sliders = EQ_FIELDS.map(f => {
+    const value = eq?.[f.key] ?? f.def;
+    return `<div class="slider-line"><span class="eq-label" title="${esc(f.sub)}">${esc(f.label)}</span>
+      <input class="range eq-field eq-field-${f.key}" data-key="${f.key}" type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${value}">
+      <output class="eq-out eq-out-${f.key}">${f.fmt(value)}</output></div>`;
+  }).join('');
+  return `<div class="eq-editor">
+    <div class="eq-presets">${presets}</div>
+    <div class="eq-sliders">${sliders}</div>
+  </div>`;
+}
+
+function bindEqEditor(container, eq, { onChange = () => {} } = {}) {
+  if (!container) return;
+  const syncPresets = () => {
+    container.querySelectorAll('.eq-preset').forEach((btn, i) => {
+      btn.classList.toggle('is-active', EQ_PRESETS[i]?.name === eq.preset);
+    });
+  };
+  container.addEventListener('input', e => {
+    const input = e.target.closest?.('.eq-field');
+    if (!input) return;
+    const field = EQ_FIELDS.find(f => f.key === input.dataset.key);
+    if (!field) return;
+    eq[field.key] = Number(input.value);
+    eq.preset = '';
+    const out = container.querySelector(`.eq-out-${field.key}`);
+    if (out) out.textContent = field.fmt(eq[field.key]);
+    syncPresets();
+    onChange(eq);
+  });
+  container.addEventListener('click', e => {
+    const btn = e.target.closest?.('.eq-preset');
+    if (!btn) return;
+    const preset = EQ_PRESETS[Number(btn.dataset.presetI)];
+    if (!preset) return;
+    Object.assign(eq, normalizeEq(preset.eq));
+    for (const f of EQ_FIELDS) {
+      const input = container.querySelector(`.eq-field-${f.key}`);
+      const out = container.querySelector(`.eq-out-${f.key}`);
+      if (input) input.value = String(eq[f.key]);
+      if (out) out.textContent = f.fmt(eq[f.key]);
+    }
+    syncPresets();
+    onChange(eq);
+  });
+}
+
+function previewEqVoice({ voiceId, speaker, eq, text } = {}) {
+  const base = getPrefs().tts;
+  const probe = {
+    ...base,
+    enabled: true,
+    provider: 'piper',
+    piperVoice: voiceId || base.piperVoice,
+    piperSpeaker: Number.isFinite(Number(speaker)) ? Number(speaker) : 0,
+    eq: normalizeEq(eq),
+    cast: { ...(base.cast || {}), enabled: false },
+  };
+  previewSpeech(probe, text).catch(err => toast(err.message || 'Could not play the sample.', 'err'));
+}
+
+function openEqEditor({ title = 'Voice tone', label = '', voiceId, speaker, eq, onApply }) {
+  stopPreview();
+  const working = normalizeEq(eq);
+  const m = modal({
+    eyebrow: label,
+    title,
+    subtitle: 'Pitch, intonation and tone for this voice.',
+    body: '',
+    foot: `<button class="btn" data-cancel>Cancel</button><button class="btn btn-sm" data-preview>${icon('loudhailer')} Preview</button><button class="btn btn-primary" data-save>Save</button>`,
+    wide: true,
+    onClose: () => stopPreview(),
+  });
+  m.bodyEl.innerHTML = eqEditorMarkup(working, 'eqv');
+  bindEqEditor(m.bodyEl, working);
+  m.footEl.querySelector('[data-cancel]').onclick = () => { stopPreview(); m.close('cancel'); };
+  m.footEl.querySelector('[data-save]').onclick = () => { stopPreview(); onApply?.(working); m.close('save'); };
+  m.footEl.querySelector('[data-preview]').onclick = () => previewEqVoice({ voiceId, speaker, eq: working });
+}
+
 export async function openVoiceModal({ onSaved } = {}) {
   window.lumen?.pauseTTS?.();
   stopPreview();
   await loadPiperCatalog().catch(() => {});
 
   const original = getPrefs().tts;
-  const draft = { ...original, eq: { ...(original.eq || { pitch: 1, depth: 1, tone: 1 }) }, cast: { ...(original.cast || {}) } };
+  const draft = { ...original, eq: normalizeEq(original.eq), cast: { ...(original.cast || {}) } };
   let tab = draft.enabled ? draft.provider : 'silent';
   if (tab !== 'silent') tab = 'piper';
 
@@ -769,7 +873,10 @@ export async function openVoiceModal({ onSaved } = {}) {
     tabBody.innerHTML = tabMarkup(tab);
     const previewBtn = tabBody.querySelector('[data-preview]');
     previewBtn?.addEventListener('click', () => testVoice(previewBtn));
-    if (tab === 'piper') renderPiperList();
+    if (tab === 'piper') {
+      renderPiperList();
+      bindEqEditor(tabBody.querySelector('#eqPanel'), draft.eq);
+    }
     tabBody.querySelectorAll('[data-fast]').forEach(btn => {
       btn.addEventListener('click', () => {
         draft.piperVoice = btn.dataset.fast;
@@ -868,10 +975,11 @@ export async function openVoiceModal({ onSaved } = {}) {
       <div id="piperSpeakerWrap"></div>
       <div id="castPanel"></div>
       <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Speed</span><input class="range" id="vmRate" type="range" min="0.5" max="2" step="0.05" value="${draft.rate}"><output id="vmRateOut">${draft.rate.toFixed(2)}×</output></div>
-      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Pitch</span><input class="range" id="vmEqPitch" type="range" min="0.7" max="1.4" step="0.02" value="${draft.eq?.pitch ?? 1}"><output id="vmEqPitchOut">${(draft.eq?.pitch ?? 1).toFixed(2)}</output></div>
-      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Depth</span><input class="range" id="vmEqDepth" type="range" min="0.4" max="1.6" step="0.02" value="${draft.eq?.depth ?? 1}"><output id="vmEqDepthOut">${(draft.eq?.depth ?? 1).toFixed(2)}</output></div>
-      <div class="slider-line"><span style="font-size:11px;width:84px;color:var(--ink-3)">Tone</span><input class="range" id="vmEqTone" type="range" min="0.4" max="1.6" step="0.02" value="${draft.eq?.tone ?? 1}"><output id="vmEqToneOut">${(draft.eq?.tone ?? 1).toFixed(2)}</output></div>
-      <p class="hint" style="margin:2px 0 8px">Pitch, depth and tone tune the voice’s Piper inference scalars (length, noise and pronunciation variation).</p>
+      <div class="voice-eq">
+        <div class="voice-eq-head"><span>Voice tone <span class="dim">· this reading voice</span></span></div>
+        <div id="eqPanel">${eqEditorMarkup(draft.eq, 'narr')}</div>
+        <p class="hint" style="margin:2px 0 8px">Pitch, depth and tone tune the neural scalars; Shift, Bass, Mid and Treble shape the rendered audio. Presets are one-tap starting points.</p>
+      </div>
       <div style="margin-top:14px"><button class="btn btn-sm" data-preview>${icon('loudhailer')} Download &amp; preview</button></div>
       <div class="voice-progress" id="voiceProgress" hidden>
         <span class="voice-progress-pct" id="voiceProgressPct">0%</span>
@@ -953,7 +1061,8 @@ export async function openVoiceModal({ onSaved } = {}) {
           <select class="select" id="vmCastSpeaker">${speakerOptions(dialogue)}</select>
         </label>
         <button type="button" class="btn btn-sm" data-preview-dialogue>${icon('loudhailer')} Preview dialogue</button>
-        <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker. Quoted, untagged speech uses this one.</p>
+        <button type="button" class="btn btn-sm" data-dialogue-tone>${icon('sliders')} Dialogue tone</button>
+        <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker and its voice tone. Quoted, untagged speech uses this one.</p>
         <div class="cast-characters">
           <div class="cast-char-head"><span>Character voices</span>
             <button type="button" class="btn btn-sm" data-add-character>${icon('plus')} Add character</button>
@@ -986,6 +1095,7 @@ export async function openVoiceModal({ onSaved } = {}) {
         ? chars.map((ch, i) => `<div class="cast-char-row">
             <input class="input cast-char-name" data-char-name="${i}" value="${esc(ch.name || '')}" placeholder="Character name">
             <select class="select cast-char-speaker" data-char-speaker="${i}">${speakerOptions(ch.speaker)}</select>
+            <button type="button" class="icon-btn" data-char-tone="${i}" title="Character tone" aria-label="Character tone">${icon('sliders')}</button>
             <button type="button" class="icon-btn" data-char-remove="${i}" aria-label="Remove character">${icon('x')}</button>
           </div>`).join('')
         : '<p class="hint" style="margin:0">No characters yet — add one, or tap Auto-cast on an open book.</p>';
@@ -997,6 +1107,21 @@ export async function openVoiceModal({ onSaved } = {}) {
       });
       charList.querySelectorAll('[data-char-remove]').forEach(btn => {
         btn.onclick = () => { draft.cast.characters.splice(Number(btn.dataset.charRemove), 1); renderChars(); };
+      });
+      charList.querySelectorAll('[data-char-tone]').forEach(btn => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.charTone);
+          const ch = draft.cast.characters[i];
+          if (!ch) return;
+          openEqEditor({
+            title: 'Character tone',
+            label: ch.name?.trim() || 'Character',
+            voiceId: draft.piperVoice,
+            speaker: Number(ch.speaker) || 0,
+            eq: ch.eq,
+            onApply: eq => { draft.cast.characters[i] = { ...draft.cast.characters[i], eq }; },
+          });
+        };
       });
     };
     renderChars();
@@ -1034,7 +1159,18 @@ export async function openVoiceModal({ onSaved } = {}) {
         provider: 'piper',
         piperVoice: draft.piperVoice,
         piperSpeaker: Number(select.value),
+        eq: draft.cast?.eq || draft.eq,
         cast: { ...(draft.cast || {}), enabled: false },
+      });
+    };
+    wrap.querySelector('[data-dialogue-tone]').onclick = () => {
+      openEqEditor({
+        title: 'Dialogue tone',
+        label: 'Dialogue voice',
+        voiceId: draft.piperVoice,
+        speaker: Number(select.value),
+        eq: draft.cast?.eq,
+        onApply: eq => { draft.cast = { ...(draft.cast || {}), eq }; },
       });
     };
   }
@@ -1208,18 +1344,6 @@ export async function openVoiceModal({ onSaved } = {}) {
       draft.pitch = Number(e.target.value);
       const out = tabBody.querySelector('#vmPitchOut');
       if (out) out.textContent = draft.pitch.toFixed(2);
-    } else if (id === 'vmEqPitch') {
-      draft.eq = { ...(draft.eq || {}), pitch: Number(e.target.value) };
-      const out = tabBody.querySelector('#vmEqPitchOut');
-      if (out) out.textContent = draft.eq.pitch.toFixed(2);
-    } else if (id === 'vmEqDepth') {
-      draft.eq = { ...(draft.eq || {}), depth: Number(e.target.value) };
-      const out = tabBody.querySelector('#vmEqDepthOut');
-      if (out) out.textContent = draft.eq.depth.toFixed(2);
-    } else if (id === 'vmEqTone') {
-      draft.eq = { ...(draft.eq || {}), tone: Number(e.target.value) };
-      const out = tabBody.querySelector('#vmEqToneOut');
-      if (out) out.textContent = draft.eq.tone.toFixed(2);
     } else if (id === 'vmPause') {
       draft.sentencePause = Number(e.target.value);
       body.querySelector('#vmPauseOut').textContent = `${draft.sentencePause.toFixed(2)}s`;
@@ -1257,9 +1381,10 @@ export async function openVoiceModal({ onSaved } = {}) {
         narratorSpeaker: Number(draft.piperSpeaker) || 0,
         dialogueSpeaker: dialogue,
         autoBookId: typeof draft.cast?.autoBookId === 'string' ? draft.cast.autoBookId : '',
+        eq: normalizeEq(draft.cast?.eq),
         characters: (draft.cast?.characters || [])
           .filter(ch => ch?.name && String(ch.name).trim())
-          .map(ch => ({ name: String(ch.name).trim(), speaker: Number(ch.speaker) || 0 })),
+          .map(ch => ({ name: String(ch.name).trim(), speaker: Number(ch.speaker) || 0, eq: normalizeEq(ch.eq) })),
       };
     } else {
       draft.cast = {

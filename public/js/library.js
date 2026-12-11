@@ -61,6 +61,7 @@ export function renderLibrary(app) {
       <h2>${query ? 'Search results' : (activeCollection || 'All books')}</h2>
       <span class="count">${filtered.length}${query ? ` of ${inCollection.length}` : ''}</span>
       <span class="spacer"></span>
+      <button class="btn btn-sm" data-discover>${icon('search')} Discover</button>
       <button class="btn btn-sm" data-voice-generator>${icon('sparkles')} Voice-Generator</button>
       ${query ? '' : `<label class="sort-wrap">
         <select id="librarySort" aria-label="Sort library">
@@ -234,8 +235,8 @@ function onLibraryClick(app, e) {
     $('#fileInput')?.click();
     return;
   }
-  if (e.target.closest('[data-free-books]')) {
-    app.openBookSources?.();
+  if (e.target.closest('[data-free-books]') || e.target.closest('[data-discover]')) {
+    app.openDiscover?.();
     return;
   }
   const collectionChip = e.target.closest('[data-collection]');

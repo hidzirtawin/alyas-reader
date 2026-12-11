@@ -8,6 +8,7 @@ import { renderSettings } from './settings.js';
 import { openReader, closeReader, restoreReadingSession } from './reader.js';
 import { shortcutsModal, toast } from './ui.js';
 import { openBookSources } from './sources.js';
+import { openDiscover } from './discover.js';
 import { startSleepTimer, cancelSleepTimer, getSleepTimer, formatSleepRemaining } from './sleep.js';
 import { loadPiperCatalog, warmPiperEngine, onPiperProgress, piperProgressLabel, constrainedDevice } from './tts.js';
 import { $, $$, clamp, formatBytes, debounce, icon } from './util.js';
@@ -105,6 +106,7 @@ const app = {
   closeReader(opts) { return closeReader(opts); },
   showShortcuts: shortcutsModal,
   openBookSources,
+  openDiscover,
   sleep: { start: startSleepTimer, cancel: cancelSleepTimer, get: getSleepTimer, format: formatSleepRemaining },
   pickFiles() { $('#fileInput')?.click(); },
 };
@@ -137,7 +139,7 @@ window.addEventListener('resize', () => {
 
 /* ── Add books ───────────────────────────────────────────────────── */
 $('#addBookBtn').addEventListener('click', () => app.pickFiles());
-$('#freeBooksBtn').addEventListener('click', () => openBookSources());
+$('#freeBooksBtn').addEventListener('click', () => openDiscover());
 $('#railAdd').addEventListener('click', () => app.pickFiles());
 $('#fileInput').addEventListener('change', e => {
   const files = Array.from(e.target.files || []);

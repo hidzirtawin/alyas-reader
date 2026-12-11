@@ -9,6 +9,7 @@ import { buildReflowable, buildComicBook, isComicFormat } from './renderers.js';
 import { PdfView } from './pdfview.js';
 import { ComicView } from './comicview.js';
 import { openLibrivox, stopLibrivox, librivoxActive } from './librivox.js';
+import { openDiscover } from './discover.js';
 import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice, getPiperProgress } from './tts.js';
 import {
   toast, modal, confirmDialog, contextMenu, closeAllModals, shortcutsModal,
@@ -3271,6 +3272,7 @@ function openMoreMenu(state) {
     { label: state.mode === 'reflow' ? 'Go to another chapter…' : 'Go to page…', icon: 'list', onSelect: () => openGoTo(state) },
     ...(state.mode !== 'comic' ? [{ label: 'Search in book…', icon: 'search', onSelect: () => openBookSearch(state) }] : []),
     ...(state.mode !== 'comic' ? [{ label: 'LibriVox human narration…', icon: 'headphones', onSelect: () => openLibrivox(state) }] : []),
+    { label: 'Discover free books…', icon: 'search', onSelect: () => openDiscover() },
     ...(state.mode !== 'comic' ? [{ label: 'Auto-cast characters…', icon: 'sparkles', onSelect: () => {
       const count = autoCastCharacters(state);
       if (!count) {

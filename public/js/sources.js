@@ -3,6 +3,7 @@
 
 import { modal } from './ui.js';
 import { esc, icon } from './util.js';
+import { openDiscover } from './discover.js';
 
 const GROUPS = [
   {
@@ -167,6 +168,13 @@ export function openBookSources() {
   const body = document.createElement('div');
   body.className = 'sources';
   body.innerHTML = `
+    <section class="sources-discover">
+      <div>
+        <strong>Browse 79,000+ free books right here</strong>
+        <p>Project Gutenberg classics and LibriVox human recordings — search them in the app, add a book to your library, then read or listen.</p>
+      </div>
+      <button class="btn btn-primary" type="button" data-sources-discover>${icon('search')} Open Discover</button>
+    </section>
     <p class="sources-intro">
       Free and legal places to find your next book. Each link opens in a new tab.
       Already downloaded a file? Use “Add a downloaded book” below.
@@ -201,6 +209,10 @@ export function openBookSources() {
       <span class="hint" style="margin-left:auto">EPUB · PDF · DOCX · ODT · RTF · HTML · FB2 · TXT · CBZ · CBR</span>
     </div>`,
     onMount: ({ bodyEl, footEl, close }) => {
+      bodyEl.querySelector('[data-sources-discover]')?.addEventListener('click', () => {
+        close('discover');
+        openDiscover();
+      });
       bodyEl.querySelectorAll('.source-card').forEach(card => {
         card.addEventListener('click', () => close('source'));
       });

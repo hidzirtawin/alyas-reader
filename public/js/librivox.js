@@ -584,7 +584,10 @@ function renderDetail() {
         <p class="lv-by">${item.creator ? `By ${esc(item.creator)}` : 'LibriVox recording'}${item.year ? ` · ${esc(item.year)}` : ''}</p>
         <p class="lv-stat">${icon('headphones')} Read by LibriVox volunteers · ${item.sections.length} section${item.sections.length === 1 ? '' : 's'} · ${durationText(item.total)}</p>
         ${description ? `<p class="lv-desc">${esc(description)}</p>` : ''}
-        <a class="lv-link" href="${esc(item.detailsUrl)}" target="_blank" rel="noopener noreferrer">Catalogue page ↗</a>
+        <div class="lv-actions">
+          <button class="btn btn-sm" type="button" data-lv-text>${icon('book')} Read the text</button>
+          <a class="lv-link" href="${esc(item.detailsUrl)}" target="_blank" rel="noopener noreferrer">Catalogue page ↗</a>
+        </div>
       </div>
     </div>
     <div class="lv-player">
@@ -615,6 +618,13 @@ function renderDetail() {
   state.refs.resume = main.querySelector('#lvResume');
 
   main.onclick = event => {
+    if (event.target.closest('[data-lv-text]')) {
+      const title = mainTitle(state.item?.title || '');
+      const creator = Array.isArray(state.item?.creator) ? state.item.creator[0] : (state.item?.creator || '');
+      state.modal?.close('text');
+      import('./discover.js').then(module => module.openDiscover({ tab: 'ebooks', query: title, author: creator }));
+      return;
+    }
     if (event.target.closest('[data-lv-back]')) {
       state.view = 'search';
       renderMain();
@@ -1000,6 +1010,14 @@ export function openLibrivox(reader = window.lumen?.reader) {
     }
   }
   syncUi();
+}
+
+/* Open the LibriVox panel on a specific recording (used by the Discover
+   catalogue). Nothing is searched; the chosen item loads straight away. */
+export function openLibrivoxRecording(id, seed = {}) {
+  if (!id) return;
+  openLibrivox({ bookId: seed.bookId || 'discover', record: {} });
+  selectItem(String(id));
 }
 
 /* True while a LibriVox recording owns the media session, so the reader's TTS

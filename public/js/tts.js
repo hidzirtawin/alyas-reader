@@ -1186,7 +1186,7 @@ export class SpeechEngine {
         // could start. Give it a moment, then restart the current chunk.
         this._requestWakeLock();
         if (!this._stalledAt) this._stalledAt = Date.now();
-        else if (Date.now() - this._stalledAt > 9000) {
+        else if (Date.now() - this._stalledAt > 2500) {
           this._stalledAt = 0;
           if (this.provider === 'piper') this._speakChunk();
         }
@@ -1211,7 +1211,7 @@ export class SpeechEngine {
           this._skipUnreadable(new Error('Voice generation stalled.'));
         }
       }
-    }, 2000);
+    }, 750);
   }
 
   get total() { return this.sentences.length; }
@@ -1595,7 +1595,7 @@ export class SpeechEngine {
       // iOS can drop the first wasm generation after an interruption;
       // retry once before treating the sentence as unreadable.
       try {
-        await new Promise(r => setTimeout(r, 700));
+        await new Promise(r => setTimeout(r, 250));
         if (token !== this._token) return;
         entry = await this._getAudio(chunk, true, effective);
       } catch (err2) {

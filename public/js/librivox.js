@@ -34,6 +34,12 @@ const state = {
   index: -1,
   speed: 1,
   audio: null,
+  prefetch: null,
+  wantPlay: false,
+  stallTimer: null,
+  resumeTimer: null,
+  stallStage: 0,
+  retryCount: 0,
   loadToken: 0,
   modal: null,
   refs: null,
@@ -353,25 +359,148 @@ function saveProgress(force = false) {
 
 /* ── Player ──────────────────────────────────────────────────────── */
 
+function clearStallTimers() {
+  clearTimeout(state.stallTimer);
+  clearTimeout(state.resumeTimer);
+  state.stallTimer = null;
+  state.resumeTimer = null;
+}
+
+/* Quick auto-resume: if playback was wanted but the element ended up paused
+   (a stall, a dropped stream, the OS interrupting), restart it promptly
+   instead of sitting silent until the reader taps play again. User pauses
+   clear wantPlay first, so they are never overridden. */
+function scheduleResume(delay = 500) {
+  clearTimeout(state.resumeTimer);
+  const token = state.loadToken;
+  const index = state.index;
+  state.resumeTimer = setTimeout(() => {
+    state.resumeTimer = null;
+    const audio = state.audio;
+    if (!state.wantPlay || state.stopping || token !== state.loadToken
+      || index !== state.index || !audio || !audio.src || !audio.paused) return;
+    audio.play().catch(() => syncUi());
+  }, delay);
+}
+
+function reloadStreamAtPosition(token, index) {
+  const audio = state.audio;
+  const section = state.sections[index];
+  state.stallStage = 0;
+  if (!state.wantPlay || token !== state.loadToken || index !== state.index
+    || !audio || !section?.url) return;
+  if (audio.readyState >= 3 && !audio.paused) return; // recovered meanwhile
+  const t = audio.currentTime || 0;
+  try { audio.src = section.url; } catch { return; }
+  const resumeAt = () => {
+    if (token !== state.loadToken || index !== state.index) return;
+    if (t > 0.5) {
+      try {
+        const limit = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : section.seconds;
+        audio.currentTime = clamp(t, 0, Math.max(0, (limit || t) - 0.25));
+      } catch {}
+    }
+    if (state.wantPlay) audio.play().catch(() => {});
+  };
+  if (audio.readyState >= 1) resumeAt();
+  else audio.addEventListener('loadedmetadata', resumeAt, { once: true });
+}
+
+/* Streaming stall ('waiting'/'stalled'): give the buffer a brief chance to
+   refill on its own, nudge play at ~1.2s, and if the stream is still starved
+   a couple of seconds later, reload it at the current position. */
+function onStallStart() {
+  if (!state.wantPlay || state.stopping) return;
+  clearTimeout(state.stallTimer);
+  const token = state.loadToken;
+  const index = state.index;
+  state.stallTimer = setTimeout(() => {
+    state.stallTimer = null;
+    const audio = state.audio;
+    if (!state.wantPlay || state.stopping || token !== state.loadToken
+      || index !== state.index || !audio || !state.item) return;
+    if (audio.readyState >= 3) { state.stallStage = 0; return; }
+    if (audio.paused) audio.play().catch(() => {});
+    state.stallStage++;
+    if (state.stallStage === 1) {
+      state.stallTimer = setTimeout(() => {
+        state.stallTimer = null;
+        reloadStreamAtPosition(token, index);
+      }, 2500);
+    }
+  }, 1200);
+}
+
+function onStallEnd() {
+  clearTimeout(state.stallTimer);
+  state.stallTimer = null;
+  state.stallStage = 0;
+  state.retryCount = 0;
+}
+
+/* Warm the next section's opening bytes so the section hand-off (and any
+   resume) does not start from a cold stream every time. */
+function prefetchNext() {
+  const next = state.sections[state.index + 1];
+  if (!next?.url) {
+    if (state.prefetch) {
+      try { state.prefetch.pause(); state.prefetch.removeAttribute('src'); state.prefetch.load(); } catch {}
+      state.prefetch = null;
+    }
+    return;
+  }
+  if (!state.prefetch) {
+    state.prefetch = new Audio();
+    state.prefetch.preload = 'auto';
+  }
+  try {
+    if (!state.prefetch.src || state.prefetch.src !== next.url) state.prefetch.src = next.url;
+  } catch {}
+}
+
 function ensureAudio() {
   if (state.audio) return state.audio;
   const audio = new Audio();
-  audio.preload = 'metadata';
+  audio.preload = 'auto';
   audio.setAttribute('playsinline', '');
   audio.addEventListener('timeupdate', onTimeUpdate);
   audio.addEventListener('durationchange', syncUi);
   audio.addEventListener('play', syncUi);
-  audio.addEventListener('pause', syncUi);
+  audio.addEventListener('playing', onStallEnd);
+  audio.addEventListener('canplay', onStallEnd);
+  audio.addEventListener('waiting', onStallStart);
+  audio.addEventListener('stalled', onStallStart);
+  audio.addEventListener('pause', () => {
+    syncUi();
+    // An unexpected pause while the reader wants playback: resume quickly.
+    // Deliberate pauses clear wantPlay in togglePlay/stopLibrivox first.
+    if (state.wantPlay && !state.stopping && !audio.ended) scheduleResume(500);
+  });
   audio.addEventListener('ended', () => {
+    clearStallTimers();
     if (!state.sections.length) return;
     if (state.index < state.sections.length - 1) playSection(state.index + 1);
     else {
+      state.wantPlay = false;
       saveProgress(true);
       syncUi();
     }
   });
   audio.addEventListener('error', () => {
-    if (!state.item) return;
+    if (!state.item || state.stopping || !audio.src) return;
+    // Transient stream failures get a couple of quick reloads at the saved
+    // position before giving up with a message.
+    if (state.wantPlay && state.retryCount < 2) {
+      state.retryCount++;
+      const token = state.loadToken;
+      const index = state.index;
+      clearTimeout(state.stallTimer);
+      state.stallTimer = setTimeout(() => {
+        state.stallTimer = null;
+        reloadStreamAtPosition(token, index);
+      }, 800);
+      return;
+    }
     toast('That LibriVox section could not be played.', 'err');
     syncUi();
   });
@@ -396,8 +525,13 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
   state.index = i;
   state.view = 'detail';
   const token = ++state.loadToken;
+  state.wantPlay = autoplay;
+  state.retryCount = 0;
+  state.stallStage = 0;
+  clearStallTimers();
   try { audio.pause(); } catch {}
   audio.src = section.url;
+  prefetchNext();
   audio.playbackRate = state.speed;
   const prefVolume = Number(getPrefs().tts.volume);
   audio.volume = clamp(Number.isFinite(prefVolume) ? prefVolume : 0.9, 0, 1);
@@ -410,6 +544,9 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
     }
     if (autoplay) {
       audio.play().catch(() => {
+        // Playback needs a gesture (e.g. after an interruption); wait for the
+        // reader's tap instead of retrying against the autoplay policy.
+        if (token === state.loadToken) state.wantPlay = false;
         toast('Tap play to start the LibriVox recording.', 'info');
         syncUi();
       });
@@ -436,8 +573,15 @@ function togglePlay() {
   }
   if (audio.paused) {
     window.lumen?.stopTTS?.();
-    audio.play().catch(() => toast('Tap play to start the LibriVox recording.', 'info'));
+    state.wantPlay = true;
+    state.retryCount = 0;
+    audio.play().catch(() => {
+      state.wantPlay = false;
+      toast('Tap play to start the LibriVox recording.', 'info');
+    });
   } else {
+    state.wantPlay = false;
+    clearStallTimers();
     audio.pause();
     saveProgress(true);
   }
@@ -875,6 +1019,8 @@ async function selectItem(id) {
     const stillPlaying = sameItem && state.audio && !state.audio.paused;
     if (!sameItem && state.audio) {
       // Do not leave one recording playing under another recording's UI.
+      state.wantPlay = false;
+      clearStallTimers();
       try { state.audio.pause(); } catch {}
       try { state.audio.removeAttribute('src'); state.audio.load(); } catch {}
       state.index = -1;
@@ -1033,8 +1179,15 @@ export function stopLibrivox() {
   const hasAudio = !!state.audio && !!state.audio.getAttribute('src');
   if (!state.item && !hasAudio) return;
   state.stopping = true;
+  state.wantPlay = false;
+  state.retryCount = 0;
+  clearStallTimers();
   saveProgress(true);
   state.loadToken++;
+  if (state.prefetch) {
+    try { state.prefetch.pause(); state.prefetch.removeAttribute('src'); state.prefetch.load(); } catch {}
+    state.prefetch = null;
+  }
   if (state.audio) {
     try { state.audio.pause(); } catch {}
     try { state.audio.removeAttribute('src'); state.audio.load(); } catch {}

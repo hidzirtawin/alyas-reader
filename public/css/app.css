@@ -2211,6 +2211,7 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
 .dc-search-field .input { flex: 1; height: auto; padding: 0; border: 0; background: none; text-transform: none; letter-spacing: normal; }
 .dc-search-field .input:focus { outline: none; }
 .dc-search-field:focus-within { border-color: var(--accent); }
+.dc-mode { flex: none; height: 38px; }
 .dc-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 2px; }
 .dc-chip {
   padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line);

@@ -46,7 +46,7 @@ const LANGS = {
 const state = {
   tab: 'ebooks',
   ebook: {
-    q: '', topic: '', lang: 'en', page: 1,
+    q: '', mode: 'all', topic: '', lang: 'en', page: 1,
     results: [], count: 0, hasNext: false, hasPrev: false,
     loading: false, error: '', token: 0, searched: false, source: 'gutendex',
     detail: null, busy: false, detailError: '',
@@ -255,7 +255,16 @@ const ARCHIVE_LANGS = {
 
 function archiveEbookQuery(e) {
   const parts = ['collection:gutenberg'];
-  if (e.q) parts.push(`(title:(${lucene(e.q)}) OR creator:(${lucene(e.q)}))`);
+  if (e.q) {
+    const terms = lucene(e.q);
+    // Author mode matches the creator field only, so a surname (or full name)
+    // finds that writer's books without title/subject noise. The default
+    // mode also matches subjects, so place names like "Singapore" find
+    // books about the place, not only books with it in the title.
+    parts.push(e.mode === 'author'
+      ? `(creator:(${terms}))`
+      : `(title:(${terms}) OR creator:(${terms}) OR subject:(${terms}))`);
+  }
   if (e.topic) parts.push(`subject:(${lucene(e.topic)})`);
   const langs = ARCHIVE_LANGS[e.lang];
   if (langs) parts.push(`language:(${langs.join(' OR ')})`);
@@ -298,6 +307,19 @@ async function searchEbooks({ page = null, force = false } = {}) {
   const url = `${GUTENDEX}?${params}`;
 
   try {
+    // Author mode searches the creator field directly on archive.org:
+    // Gutendex's search matches titles and subjects too, so it cannot
+    // restrict results to one writer.
+    if (e.mode === 'author') {
+      const data = await fetchArchiveEbooks(e);
+      if (token !== e.token) return;
+      e.source = 'archive';
+      e.results = Array.isArray(data?.results) ? data.results : [];
+      e.count = Number(data?.count) || 0;
+      e.hasNext = !!data?.next;
+      e.hasPrev = !!data?.previous;
+      return;
+    }
     let data = !force ? state.cache.get(url) : null;
     let source = 'gutendex';
     if (!data && state.gutendex.downUntil <= Date.now()) {
@@ -574,13 +596,18 @@ function countLabel(count) {
 
 function ebookTools() {
   const e = state.ebook;
+  const byAuthor = e.mode === 'author';
   return `
     <form class="dc-search" data-dc-form>
       <label class="dc-search-field">
         ${icon('search')}
         <input class="input" id="dcQuery" type="search" value="${esc(e.q)}"
-          placeholder="Search 79,000+ books — or leave empty to browse" autocomplete="off" spellcheck="false">
+          placeholder="${byAuthor ? 'Author surname or full name — e.g. lee or austen' : 'Search titles or authors — or leave empty to browse'}" autocomplete="off" spellcheck="false">
       </label>
+      <select class="select dc-mode" id="dcMode" aria-label="Search by">
+        <option value="all"${byAuthor ? '' : ' selected'}>Title or author</option>
+        <option value="author"${byAuthor ? ' selected' : ''}>Author only</option>
+      </select>
       <button class="btn btn-primary" type="submit">Search</button>
     </form>
     <div class="dc-chips">
@@ -600,6 +627,9 @@ function ebookResultsMarkup() {
   const e = state.ebook;
   const results = e.results;
   if (!results.length) {
+    if (e.mode === 'author' && e.q) {
+      return ebookEmpty(`No books by an author matching “${e.q}” in this public-domain catalogue. Try a surname only.`);
+    }
     return ebookEmpty(e.q ? `No books matched “${e.q}”.` : 'No books found for this filter.');
   }
   return `
@@ -677,7 +707,7 @@ function audioTools() {
       <label class="dc-search-field">
         ${icon('search')}
         <input class="input" id="dcQuery" type="search" value="${esc(a.q)}"
-          placeholder="Search the LibriVox catalogue — or leave empty to browse all" autocomplete="off" spellcheck="false">
+          placeholder="Search LibriVox titles or authors — or leave empty to browse all" autocomplete="off" spellcheck="false">
       </label>
       <button class="btn btn-primary" type="submit">Search</button>
     </form>
@@ -731,6 +761,8 @@ function render() {
     event.preventDefault();
     const value = String(refs.tools.querySelector('#dcQuery')?.value || '').trim();
     if (state.tab === 'ebooks') {
+      const mode = refs.tools.querySelector('#dcMode')?.value;
+      if (mode) state.ebook.mode = mode;
       state.ebook.q = value;
       state.ebook.page = 1;
       state.ebook.detail = null;
@@ -739,6 +771,13 @@ function render() {
       state.audio.q = value;
       searchAudio({ page: 1 });
     }
+  });
+  refs.tools.querySelector('#dcMode')?.addEventListener('change', event => {
+    state.ebook.mode = event.target.value;
+    state.ebook.page = 1;
+    state.ebook.detail = null;
+    state.ebook.q = String(refs.tools.querySelector('#dcQuery')?.value || '').trim();
+    searchEbooks();
   });
   refs.tools.querySelectorAll('[data-dc-topic]').forEach(chip => {
     chip.addEventListener('click', () => {

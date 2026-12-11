@@ -28,6 +28,9 @@ import {
 
 let S = null;
 let refs = null;
+/* Narration detached from a closed reader: the engine (and book) stay alive
+   so playback continues in the library behind its own now-playing bar. */
+let detachedTTS = null;
 const READER_SESSION = 'alya.reader.session';
 
 function rememberReadingSession(state) {
@@ -119,6 +122,7 @@ export function restoreReadingSession(app) {
 }
 
 export async function openReader(app, bookId, target = {}) {
+  if (detachedTTS) cleanupDetachedTTS();
   if (S) await closeReader({ skipReload: true });
 
   let record;
@@ -271,7 +275,11 @@ export async function closeReader({ skipReload = false, skipSave = false } = {})
   if (!skipSave) {
     try { await saveProgressNow(state); } catch {}
   }
-  state.destroyed = true;
+  // If narration is playing, leaving the reader detaches it instead of
+  // destroying it: playback continues behind the library now-playing bar.
+  const keepAlive = state.mode !== 'comic'
+    && !!(state.engine && (state.engine.state === 'playing' || state.engine.state === 'loading'));
+  state.destroyed = !keepAlive;
   S = null;
   if (state.app) state.app.reader = null;
   clearInterval(state.ttsUiTimer);
@@ -280,19 +288,23 @@ export async function closeReader({ skipReload = false, skipSave = false } = {})
   // LibriVox audio lives in its own mini player, so leaving the reader can
   // keep the recording going; the mini player stays visible in the library.
   try { closeAllModals(); } catch {}
-  try { state.cleanup.forEach(fn => fn()); } catch {}
+  if (!keepAlive) {
+    try { state.cleanup.forEach(fn => fn()); } catch {}
+  }
 
   cancelAutoStart(state);
   hideResumeBanner();
   if (state.resumeBannerTimer) clearTimeout(state.resumeBannerTimer);
-  try { state.engine?.destroy(); } catch {}
-  try { state.pdfView?.destroy(); } catch {}
-  try { state.comicView?.destroy(); } catch {}
-  try { state.pdfTask?.destroy?.(); } catch {}
-  try { state.book?.dispose?.(); } catch {}
-  try { state.comic?.dispose?.(); } catch {}
+  if (!keepAlive) {
+    try { state.engine?.destroy(); } catch {}
+    try { state.pdfView?.destroy(); } catch {}
+    try { state.comicView?.destroy(); } catch {}
+    try { state.pdfTask?.destroy?.(); } catch {}
+    try { state.book?.dispose?.(); } catch {}
+    try { state.comic?.dispose?.(); } catch {}
+    clearMediaSession();
+  }
   clearTTSHighlight(state);
-  clearMediaSession();
 
   if (refs) {
     refs.reader.classList.remove('is-open');
@@ -324,14 +336,122 @@ export async function closeReader({ skipReload = false, skipSave = false } = {})
   document.body.classList.remove('reader-open');
   const shell = document.querySelector('.shell');
   if (shell) shell.inert = false;
-  if (state.app) { state.app.pauseTTS = null; state.app.resumeTTS = null; state.app.prepareTTS = null; state.app.showResumeBanner = null; state.app.armAutoStart = null; state.app.stopTTS = null; }
-  clearReadingSession();
+  if (!keepAlive && state.app) { state.app.pauseTTS = null; state.app.resumeTTS = null; state.app.prepareTTS = null; state.app.showResumeBanner = null; state.app.armAutoStart = null; state.app.stopTTS = null; }
+  if (!keepAlive) clearReadingSession();
+  if (keepAlive) startDetachedTTSBar(state);
   if (!skipReload) await state.app.reload();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
    Setup / wiring
    ═══════════════════════════════════════════════════════════════════ */
+
+
+/* ── Background narration (library now-playing bar) ───────────────── */
+
+function startDetachedTTSBar(state) {
+  const engine = state.engine;
+  if (!engine) return;
+  if (detachedTTS) cleanupDetachedTTS();
+  const bar = document.createElement('div');
+  bar.className = 'tts-np';
+  bar.setAttribute('role', 'region');
+  bar.setAttribute('aria-label', 'Now playing narration');
+  bar.innerHTML = `
+    <button type="button" class="tts-np-open" data-tts-np-open aria-label="Open book">
+      <span class="tts-np-art">${icon('volume')}</span>
+      <span class="tts-np-text"><strong>${esc(state.record?.title || 'Narration')}</strong><span data-tts-np-sub>…</span></span>
+    </button>
+    <button type="button" class="tts-np-play" data-tts-np-play aria-label="Play or pause narration" title="Play or pause narration">${icon(engine.state === 'playing' ? 'pause' : 'play')}</button>
+    <button type="button" class="icon-btn tts-np-stop" data-tts-np-stop aria-label="Stop narration" title="Stop">${icon('x')}</button>`;
+  bar.addEventListener('click', event => {
+    if (event.target.closest('[data-tts-np-stop]')) {
+      stopDetachedTTS();
+      return;
+    }
+    if (event.target.closest('[data-tts-np-play]')) {
+      const eng = detachedTTS?.state?.engine;
+      if (!eng) return;
+      if (eng.state === 'playing' || eng.state === 'loading') eng.pause();
+      else {
+        try { stopLibrivox(); } catch {}
+        eng.play();
+      }
+      updateDetachedBar();
+      return;
+    }
+    if (event.target.closest('[data-tts-np-open]')) {
+      const app = detachedTTS?.state?.app;
+      const id = detachedTTS?.state?.record?.id;
+      cleanupDetachedTTS();
+      if (app && id) app.openBook(id);
+    }
+  });
+  document.body.appendChild(bar);
+  const stopFn = () => stopDetachedTTS();
+  detachedTTS = { state, bar, stopFn, timer: setInterval(updateDetachedBar, 500) };
+  if (state.app) state.app.stopTTS = stopFn;
+  updateDetachedBar();
+  toast('Narration keeps playing in the background.', 'info');
+}
+
+function updateDetachedBar() {
+  const detached = detachedTTS;
+  if (!detached) return;
+  const { state, bar } = detached;
+  const engine = state.engine;
+  if (!engine || engine.state === 'idle') {
+    cleanupDetachedTTS();
+    return;
+  }
+  const play = bar.querySelector('[data-tts-np-play]');
+  if (play) play.innerHTML = icon(engine.state === 'playing' ? 'pause' : 'play');
+  const sub = bar.querySelector('[data-tts-np-sub]');
+  if (sub) {
+    if (engine.state === 'loading') {
+      sub.textContent = 'Preparing voice…';
+    } else {
+      const pos = refs?.ttsPos?.textContent && refs.ttsPos.textContent !== '—' ? refs.ttsPos.textContent : '';
+      const where = state.mode === 'pdf'
+        ? `Page ${state.ttsPage || state.page || 1}`
+        : `Chapter ${(state.chapterIndex ?? 0) + 1}`;
+      sub.textContent = [pos, where].filter(Boolean).join(' · ');
+    }
+  }
+}
+
+function stopDetachedTTS() {
+  const detached = detachedTTS;
+  if (!detached) return;
+  try { detached.state.engine?.stop(); } catch {}
+  cleanupDetachedTTS();
+}
+
+function cleanupDetachedTTS() {
+  const detached = detachedTTS;
+  if (!detached) return;
+  detachedTTS = null;
+  clearInterval(detached.timer);
+  detached.bar.remove();
+  const state = detached.state;
+  try { state.engine?.destroy(); } catch {}
+  try { state.pdfView?.destroy(); } catch {}
+  try { state.pdfTask?.destroy?.(); } catch {}
+  try { state.book?.dispose?.(); } catch {}
+  try { state.cleanup?.forEach(fn => fn()); } catch {}
+  clearTTSHighlight(state);
+  clearMediaSession();
+  clearReadingSession();
+  state.destroyed = true;
+  if (state.app && state.app.stopTTS === detached.stopFn) {
+    state.app.pauseTTS = null;
+    state.app.resumeTTS = null;
+    state.app.prepareTTS = null;
+    state.app.showResumeBanner = null;
+    state.app.armAutoStart = null;
+    state.app.stopTTS = null;
+  }
+}
 
 function getRefs() {
   return {

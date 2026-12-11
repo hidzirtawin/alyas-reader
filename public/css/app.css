@@ -2196,6 +2196,44 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
 }
 .lv-mini-progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 
+/* Piper narration now-playing bar (background playback in the library). */
+.tts-np {
+  position: fixed; z-index: 76; left: 12px; right: 12px; bottom: 34px;
+  margin-inline: auto; width: min(94vw, 560px);
+  display: flex; align-items: center; gap: 8px;
+  padding: 9px 10px; border-radius: 16px;
+  background: var(--surface); border: 1px solid var(--line-strong);
+  box-shadow: 0 18px 48px -18px rgba(20, 14, 6, .5);
+  animation: toast-in .22s var(--ease) both;
+}
+body.has-lv-mini .tts-np { bottom: 122px; }
+.tts-np-open {
+  display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0;
+  padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit;
+}
+.tts-np-art {
+  display: grid; place-items: center; width: 36px; height: 36px; flex: none;
+  border-radius: 10px; background: var(--accent-soft); color: var(--accent);
+}
+.tts-np-art svg { width: 17px; height: 17px; }
+.tts-np-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tts-np-text strong {
+  font-size: 12px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tts-np-text span {
+  font-size: 10px; color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.tts-np-play {
+  display: grid; place-items: center; flex: none;
+  width: 44px; height: 44px; border-radius: 50%; border: 0;
+  background: var(--accent); color: #fff; cursor: pointer;
+}
+.tts-np-play svg { width: 18px; height: 18px; }
+.tts-np-play:active { transform: scale(.96); }
+.tts-np-stop { flex: none; }
+
 .continue-shelf { margin: 4px 0 6px; }
 .continue-head h3 {
   display: flex; align-items: center; gap: 7px; margin: 0 0 8px;

@@ -1255,6 +1255,7 @@ function buildMini() {
     if (event.target.closest('[data-lv-mini-close]')) stopLibrivox();
   });
   document.body.appendChild(node);
+  document.body.classList.add('has-lv-mini');
   state.mini = node;
   return node;
 }
@@ -1271,6 +1272,7 @@ function showMiniIfNeeded() {
 function removeMini() {
   state.mini?.remove();
   state.mini = null;
+  document.body.classList.remove('has-lv-mini');
 }
 
 function syncMini() {

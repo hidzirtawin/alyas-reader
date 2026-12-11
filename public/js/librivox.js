@@ -5,7 +5,7 @@
    are sent to archive.org when the panel is opened, and the audio streams
    from archive.org. */
 
-import { modal, toast } from './ui.js';
+import { modal, toast, confirmDialog } from './ui.js';
 import { esc, icon, clamp } from './util.js';
 import { getPrefs } from './prefs.js';
 import { getSleepTimer, onSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
@@ -36,6 +36,10 @@ const state = {
   index: -1,
   speed: 1,
   audio: null,
+  audioObjectUrl: null,
+  downloaded: new Set(),
+  downloading: new Set(),
+  downloadingAll: false,
   prefetch: null,
   wantPlay: false,
   stallTimer: null,
@@ -539,6 +543,13 @@ function onStallEnd() {
 /* Warm the next section's opening bytes so the section hand-off (and any
    resume) does not start from a cold stream every time. */
 function prefetchNext() {
+  if (state.downloaded.has(state.index + 1)) {
+    if (state.prefetch) {
+      try { state.prefetch.pause(); state.prefetch.removeAttribute('src'); state.prefetch.load(); } catch {}
+      state.prefetch = null;
+    }
+    return;
+  }
   const next = state.sections[state.index + 1];
   if (!next?.url) {
     if (state.prefetch) {
@@ -554,6 +565,162 @@ function prefetchNext() {
   try {
     if (!state.prefetch.src || state.prefetch.src !== next.url) state.prefetch.src = next.url;
   } catch {}
+}
+
+/* ── Offline downloads ───────────────────────────────────────────── */
+
+function audioKey(itemId, index) {
+  return `${itemId}|${index}`;
+}
+
+function formatMB(bytes = 0) {
+  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+}
+
+async function refreshDownloaded() {
+  const item = state.item;
+  if (!item) return;
+  try {
+    const records = await db.listLibrivoxAudio(item.id);
+    if (state.item?.id !== item.id) return;
+    state.downloaded = new Set((records || []).map(record => record.index));
+  } catch {
+    state.downloaded = new Set();
+  }
+  updateDownloadButtons();
+}
+
+function updateDownloadButtons() {
+  const main = state.refs?.main;
+  if (!main) return;
+  main.querySelectorAll('[data-lv-download]').forEach(btn => {
+    const index = Number(btn.dataset.lvDownload);
+    const done = state.downloaded.has(index);
+    const busy = state.downloading.has(index);
+    btn.classList.toggle('is-done', done);
+    btn.classList.toggle('is-busy', busy);
+    btn.innerHTML = icon(done ? 'check' : 'download');
+    btn.setAttribute('aria-label', done ? `Remove offline copy of section ${index + 1}` : `Download section ${index + 1} for offline listening`);
+    btn.title = done ? 'Downloaded — tap to remove' : 'Download for offline listening';
+  });
+  const currentBtn = main.querySelector('[data-lv-dl-current]');
+  if (currentBtn) {
+    const index = state.index >= 0 ? state.index : 0;
+    const done = state.downloaded.has(index);
+    currentBtn.innerHTML = `${icon(done ? 'check' : 'download')} ${state.downloading.has(index) ? 'Downloading…' : done ? 'Section downloaded' : 'Download section'}`;
+  }
+  const allBtn = main.querySelector('[data-lv-dl-all]');
+  if (allBtn) {
+    const total = state.sections.length;
+    const have = state.sections.filter((_, i) => state.downloaded.has(i)).length;
+    if (state.downloadingAll) {
+      allBtn.innerHTML = `${icon('download')} Downloading ${have}/${total}…`;
+      allBtn.disabled = true;
+    } else {
+      allBtn.disabled = false;
+      allBtn.innerHTML = total && have === total
+        ? `${icon('check')} Remove downloads`
+        : `${icon('download')} Download all${total ? ` (${total})` : ''}`;
+    }
+  }
+}
+
+async function downloadSection(index, { silent = false } = {}) {
+  const item = state.item;
+  const section = state.sections[index];
+  if (!item || !section || state.downloading.has(index)) return false;
+  state.downloading.add(index);
+  updateDownloadButtons();
+  try {
+    const response = await fetch(section.url);
+    if (!response.ok) throw new Error(`download-${response.status}`);
+    const blob = await response.blob();
+    if (blob.size < 4000) throw new Error('bad-file');
+    await db.putLibrivoxAudio({
+      id: audioKey(item.id, index),
+      itemId: item.id,
+      index,
+      title: item.title,
+      sectionTitle: section.title,
+      blob,
+      size: blob.size,
+      mime: blob.type || 'audio/mpeg',
+      at: Date.now(),
+    });
+    if (state.item?.id === item.id) state.downloaded.add(index);
+    return true;
+  } catch (err) {
+    console.warn('LibriVox download failed', err?.message || err);
+    if (!silent && state.item?.id === item.id) toast(`Section ${index + 1} could not be downloaded.`, 'err');
+    return false;
+  } finally {
+    state.downloading.delete(index);
+    if (state.item?.id === item.id) updateDownloadButtons();
+  }
+}
+
+async function toggleDownload(index) {
+  const item = state.item;
+  if (!item) return;
+  if (state.downloaded.has(index)) {
+    try { await db.deleteLibrivoxAudio(audioKey(item.id, index)); } catch {}
+    state.downloaded.delete(index);
+    updateDownloadButtons();
+    toast('Offline copy removed.', 'info');
+    return;
+  }
+  if (await downloadSection(index)) toast(`Section ${index + 1} downloaded for offline listening.`, 'ok');
+}
+
+async function downloadAllSections() {
+  const item = state.item;
+  if (!item || state.downloadingAll || !state.sections.length) return;
+  const total = state.sections.length;
+  if (state.sections.every((_, i) => state.downloaded.has(i))) {
+    for (let i = 0; i < total; i++) {
+      try { await db.deleteLibrivoxAudio(audioKey(item.id, i)); } catch {}
+    }
+    state.downloaded.clear();
+    updateDownloadButtons();
+    toast('Offline downloads removed.', 'info');
+    return;
+  }
+  const bytes = state.sections.reduce((sum, section) => sum + (section.size || 0), 0);
+  if (bytes > 300 * 1024 * 1024) {
+    const proceed = await confirmDialog({
+      title: 'Download the whole audiobook?',
+      message: `This recording is about ${formatMB(bytes)} across ${total} sections. Downloaded sections stay on this device so you can listen offline.`,
+      confirmLabel: 'Download',
+    });
+    if (!proceed) return;
+  }
+  try {
+    const estimate = await navigator.storage?.estimate?.();
+    if (estimate && bytes > 0 && estimate.quota && (estimate.quota - (estimate.usage || 0)) < bytes * 1.2) {
+      toast('Not enough free storage on this device for the whole recording.', 'err');
+      return;
+    }
+  } catch {}
+  state.downloadingAll = true;
+  updateDownloadButtons();
+  let ok = 0;
+  let failed = 0;
+  try {
+    for (let i = 0; i < total; i++) {
+      if (state.item?.id !== item.id) break;
+      if (state.downloaded.has(i)) { ok++; continue; }
+      if (await downloadSection(i, { silent: true })) ok++;
+      else failed++;
+      updateDownloadButtons();
+    }
+  } finally {
+    state.downloadingAll = false;
+    if (state.item?.id === item.id) updateDownloadButtons();
+  }
+  if (state.item?.id !== item.id) return;
+  toast(failed
+    ? `Downloaded ${ok} of ${total} sections (${failed} failed).`
+    : `All ${total} sections downloaded for offline listening.`, failed ? 'err' : 'ok');
 }
 
 function ensureAudio() {
@@ -628,7 +795,10 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
   state.stallStage = 0;
   clearStallTimers();
   try { audio.pause(); } catch {}
-  audio.src = section.url;
+  if (state.audioObjectUrl) {
+    try { URL.revokeObjectURL(state.audioObjectUrl); } catch {}
+    state.audioObjectUrl = null;
+  }
   prefetchNext();
   audio.playbackRate = state.speed;
   const prefVolume = Number(getPrefs().tts.volume);
@@ -652,8 +822,23 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
     syncUi();
   };
 
-  if (audio.readyState >= 1) begin();
-  else audio.addEventListener('loadedmetadata', begin, { once: true });
+  // Prefer the offline copy when this section was downloaded; otherwise
+  // stream from archive.org as before.
+  (async () => {
+    let src = section.url;
+    try {
+      const cached = await db.getLibrivoxAudio(audioKey(state.item?.id || '', i));
+      if (token !== state.loadToken) return;
+      if (cached?.blob) {
+        state.audioObjectUrl = URL.createObjectURL(cached.blob);
+        src = state.audioObjectUrl;
+      }
+    } catch {}
+    if (token !== state.loadToken) return;
+    audio.src = src;
+    if (audio.readyState >= 1) begin();
+    else audio.addEventListener('loadedmetadata', begin, { once: true });
+  })();
 
   updateNowPlaying();
   renderResume();
@@ -814,11 +999,14 @@ function renderSearchResults() {
 
 function sectionRows() {
   return state.sections.map((section, index) => `
-    <button class="lv-section${index === state.index ? ' is-active' : ''}" data-lv-section="${index}" title="${esc(section.title)}">
-      <span class="n">${index + 1}</span>
-      <span class="t">${esc(section.title)}</span>
-      <span class="d">${section.seconds ? formatTime(section.seconds) : ''}</span>
-    </button>`).join('');
+    <div class="lv-section-wrap">
+      <button class="lv-section${index === state.index ? ' is-active' : ''}" data-lv-section="${index}" title="${esc(section.title)}">
+        <span class="n">${index + 1}</span>
+        <span class="t">${esc(section.title)}</span>
+        <span class="d">${section.seconds ? formatTime(section.seconds) : ''}</span>
+      </button>
+      <button type="button" class="lv-dl${state.downloaded.has(index) ? ' is-done' : ''}" data-lv-download="${index}" aria-label="Download section ${index + 1} for offline listening" title="Download for offline listening">${icon(state.downloaded.has(index) ? 'check' : 'download')}</button>
+    </div>`).join('');
 }
 
 function renderDetail() {
@@ -836,6 +1024,8 @@ function renderDetail() {
         <p class="lv-stat">${icon('headphones')} Read by LibriVox volunteers · ${item.sections.length} section${item.sections.length === 1 ? '' : 's'} · ${durationText(item.total)}</p>
         ${description ? `<p class="lv-desc">${esc(description)}</p>` : ''}
         <div class="lv-actions">
+          <button class="btn btn-sm" type="button" data-lv-dl-current>${icon('download')} Download section</button>
+          <button class="btn btn-sm" type="button" data-lv-dl-all>${icon('download')} Download all</button>
           <button class="btn btn-sm" type="button" data-lv-text>${icon('book')} Read the text</button>
           <a class="lv-link" href="${esc(item.detailsUrl)}" target="_blank" rel="noopener noreferrer">Catalogue page ↗</a>
         </div>
@@ -870,6 +1060,7 @@ function renderDetail() {
   refreshSleepButtons();
   state.refs.sections = main.querySelector('.lv-sections');
   state.refs.resume = main.querySelector('#lvResume');
+  refreshDownloaded();
 
   main.onclick = event => {
     if (event.target.closest('[data-lv-text]')) {
@@ -877,6 +1068,19 @@ function renderDetail() {
       const creator = Array.isArray(state.item?.creator) ? state.item.creator[0] : (state.item?.creator || '');
       state.modal?.close('text');
       import('./discover.js').then(module => module.openDiscover({ tab: 'ebooks', query: title, author: creator }));
+      return;
+    }
+    const dl = event.target.closest('[data-lv-download]');
+    if (dl) {
+      toggleDownload(Number(dl.dataset.lvDownload));
+      return;
+    }
+    if (event.target.closest('[data-lv-dl-current]')) {
+      toggleDownload(state.index >= 0 ? state.index : 0);
+      return;
+    }
+    if (event.target.closest('[data-lv-dl-all]')) {
+      downloadAllSections();
       return;
     }
     if (event.target.closest('[data-lv-back]')) {
@@ -1157,6 +1361,7 @@ async function selectItem(id) {
     const stillPlaying = sameItem && state.audio && !state.audio.paused;
     if (!sameItem && state.audio) {
       // Do not leave one recording playing under another recording's UI.
+      state.loadToken++;
       state.wantPlay = false;
       clearStallTimers();
       try { state.audio.pause(); } catch {}
@@ -1321,6 +1526,10 @@ export function stopLibrivox() {
   state.wantPlay = false;
   state.retryCount = 0;
   clearStallTimers();
+  if (state.audioObjectUrl) {
+    try { URL.revokeObjectURL(state.audioObjectUrl); } catch {}
+    state.audioObjectUrl = null;
+  }
   saveProgress(true);
   state.loadToken++;
   if (state.prefetch) {

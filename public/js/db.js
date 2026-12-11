@@ -1,7 +1,7 @@
 /* IndexedDB persistence: library metadata, original files, progress, marks. */
 
 const DB_NAME = 'lumen-reader';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 let dbPromise = null;
 
 function openDB() {
@@ -31,6 +31,10 @@ function openDB() {
       if (!db.objectStoreNames.contains('audioExports')) {
         const s = db.createObjectStore('audioExports', { keyPath: 'id' });
         s.createIndex('bookId', 'bookId', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('librivoxAudio')) {
+        const s = db.createObjectStore('librivoxAudio', { keyPath: 'id' });
+        s.createIndex('itemId', 'itemId', { unique: false });
       }
     };
     req.onsuccess = () => {
@@ -121,6 +125,12 @@ export const db = {
   listAudioExports() {
     return getAll('audioExports').then(list => list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)));
   },
+
+  /* Downloaded LibriVox sections for offline listening. */
+  putLibrivoxAudio(record) { return put('librivoxAudio', record); },
+  getLibrivoxAudio(id) { return get('librivoxAudio', id); },
+  listLibrivoxAudio(itemId) { return byIndex('librivoxAudio', 'itemId', itemId); },
+  deleteLibrivoxAudio(id) { return del('librivoxAudio', id); },
 
   async listBooks() {
     const books = await getAll('books');

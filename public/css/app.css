@@ -2108,6 +2108,17 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
   background: none; text-align: left; cursor: pointer;
 }
 .lv-section:hover { background: var(--surface-2); }
+.lv-section-wrap { display: flex; align-items: stretch; gap: 6px; }
+.lv-section-wrap .lv-section { flex: 1; width: auto; }
+.lv-dl {
+  display: grid; place-items: center; flex: none; width: 38px;
+  border: 1px solid var(--line); border-radius: 8px; background: none;
+  color: var(--ink-3); cursor: pointer;
+}
+.lv-dl svg { width: 15px; height: 15px; }
+.lv-dl:hover { border-color: var(--accent); color: var(--accent); }
+.lv-dl.is-done { border-color: var(--accent); color: var(--accent); background: var(--accent-softer); }
+.lv-dl.is-busy { opacity: .45; pointer-events: none; }
 .lv-section.is-active { background: var(--accent-softer); }
 .lv-section .n { width: 22px; flex: none; font-size: 9.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .lv-section .t {

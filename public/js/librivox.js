@@ -8,6 +8,8 @@
 import { modal, toast } from './ui.js';
 import { esc, icon, clamp } from './util.js';
 import { getPrefs } from './prefs.js';
+import { getSleepTimer, onSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
+import { db } from './db.js';
 
 const SEARCH_API = 'https://archive.org/advancedsearch.php';
 const METADATA_API = 'https://archive.org/metadata/';
@@ -347,15 +349,111 @@ function saveProgress(force = false) {
   state.lastSave = now;
   try {
     const store = readStore();
+    const section = state.sections[state.index];
+    const current = state.audio?.currentTime || 0;
+    const listened = state.sections.slice(0, state.index)
+      .reduce((sum, entry) => sum + (entry.seconds || 0), 0) + current;
     store[progressKey()] = {
       id: state.item.id,
       index: state.index,
-      time: state.audio?.currentTime || 0,
+      time: current,
       at: now,
+      title: state.item.title,
+      creator: state.item.creator,
+      cover: state.item.cover,
+      sectionTitle: section?.title || '',
+      remaining: Math.max(0, (state.item.total || listened) - listened),
     };
+    // Keep only the most recent dozen recordings for the library shelf.
+    const pruned = Object.fromEntries(
+      Object.entries(store).sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, 12));
+    localStorage.setItem(STORE, JSON.stringify(pruned));
+  } catch {}
+}
+
+/* Continue-listening shelf (used by the library view). */
+export function getContinueListening(limit = 6) {
+  const lasts = readLast();
+  return Object.entries(readStore())
+    .map(([key, saved]) => {
+      if (!saved?.id) return null;
+      const cut = key.lastIndexOf('|');
+      const bookKey = cut > 0 ? key.slice(0, cut) : '';
+      const last = lasts[bookKey]?.id === saved.id ? lasts[bookKey] : {};
+      return {
+        key,
+        bookKey,
+        id: saved.id,
+        index: Number(saved.index) || 0,
+        time: Number(saved.time) || 0,
+        at: Number(saved.at) || 0,
+        title: saved.title || last.title || saved.id,
+        creator: saved.creator || last.creator || '',
+        cover: saved.cover || last.cover || `${COVER_BASE}${encodeURIComponent(saved.id)}`,
+        sectionTitle: saved.sectionTitle || '',
+        remaining: Number(saved.remaining) || 0,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.at - a.at)
+    .slice(0, limit);
+}
+
+export function clearContinueListening(key) {
+  try {
+    const store = readStore();
+    delete store[key];
     localStorage.setItem(STORE, JSON.stringify(store));
   } catch {}
 }
+
+/* Resume a saved recording at its saved section/position. */
+export function resumeLibrivoxRecording(entry) {
+  if (!entry?.id) return;
+  const index = Number(entry.index) || 0;
+  const time = Number(entry.time) || 0;
+  openLibrivox({ bookId: entry.bookKey || 'discover', record: {} });
+  selectItem(String(entry.id)).then(() => {
+    if (state.item?.id !== String(entry.id) || !state.sections.length) return;
+    playSection(clamp(index, 0, state.sections.length - 1), { time });
+  }).catch(() => {});
+}
+
+/* ── Sleep timer (shared with the reader's narration timer) ──────── */
+
+const SLEEP_PRESETS = [15, 30, 45, 60];
+
+function refreshSleepButtons() {
+  const snap = getSleepTimer();
+  const label = snap ? formatSleepRemaining(snap.remainingMs) : '';
+  const short = snap ? `${Math.max(1, Math.ceil(snap.remainingMs / 60000))}m` : '';
+  const buttons = [state.mini?.querySelector('[data-lv-mini-sleep]'), state.refs?.sleep].filter(Boolean);
+  for (const btn of buttons) {
+    btn.classList.toggle('is-active', !!snap);
+    btn.innerHTML = snap ? `<span>${esc(short)}</span>` : icon('moon');
+    btn.title = snap ? `Sleep timer: ${label} left (tap to change)` : 'Sleep timer';
+    btn.setAttribute('aria-label', snap ? `Sleep timer ${label} left` : 'Sleep timer');
+  }
+}
+
+function cycleSleepTimer() {
+  const current = getSleepTimer()?.minutes;
+  const at = SLEEP_PRESETS.indexOf(current);
+  if (at < 0) startSleepTimer(SLEEP_PRESETS[0]);
+  else if (at < SLEEP_PRESETS.length - 1) startSleepTimer(SLEEP_PRESETS[at + 1]);
+  else cancelSleepTimer();
+}
+
+onSleepTimer(() => refreshSleepButtons());
+window.addEventListener('lumen:sleepend', () => {
+  if (state.wantPlay && state.audio && !state.audio.paused) {
+    state.wantPlay = false;
+    clearStallTimers();
+    try { state.audio.pause(); } catch {}
+    saveProgress(true);
+  }
+  syncUi();
+});
 
 /* ── Player ──────────────────────────────────────────────────────── */
 
@@ -650,7 +748,7 @@ function updateNowPlaying() {
       try { navigator.mediaSession.setActionHandler(action, handler); } catch {}
     };
     set('play', () => togglePlay());
-    set('pause', () => { state.audio?.pause(); saveProgress(true); });
+    set('pause', () => { state.wantPlay = false; clearStallTimers(); state.audio?.pause(); saveProgress(true); });
     set('previoustrack', () => step(-1));
     set('nexttrack', () => step(1));
     set('seekbackward', () => seekBy(-15));
@@ -753,6 +851,7 @@ function renderDetail() {
         <input class="lv-seek" id="lvSeek" type="range" min="0" max="1000" step="1" value="0" aria-label="Seek within this section">
         <span class="lv-time" id="lvDur">0:00</span>
         <button class="lv-speed" data-lv-speed id="lvSpeed">${state.speed}×</button>
+        <button class="lv-speed lv-sleepbtn" data-lv-sleep id="lvSleep" aria-label="Sleep timer" title="Sleep timer">${icon('moon')}</button>
       </div>
     </div>
     <div class="lv-resume" id="lvResume"></div>
@@ -767,6 +866,8 @@ function renderDetail() {
   state.refs.seek = main.querySelector('#lvSeek');
   state.refs.play = main.querySelector('[data-lv-toggle]');
   state.refs.speed = main.querySelector('#lvSpeed');
+  state.refs.sleep = main.querySelector('#lvSleep');
+  refreshSleepButtons();
   state.refs.sections = main.querySelector('.lv-sections');
   state.refs.resume = main.querySelector('#lvResume');
 
@@ -792,6 +893,7 @@ function renderDetail() {
     if (event.target.closest('[data-lv-next]')) { step(1); return; }
     if (event.target.closest('[data-lv-toggle]')) { togglePlay(); return; }
     if (event.target.closest('[data-lv-speed]')) { setSpeed(); return; }
+    if (event.target.closest('[data-lv-sleep]')) { cycleSleepTimer(); return; }
     const resume = event.target.closest('[data-lv-resume]');
     if (resume && state.item) {
       const saved = savedProgress();
@@ -914,6 +1016,7 @@ function buildMini() {
       <button class="lv-mini-play" data-lv-mini-play aria-label="Play or pause" title="Play or pause"></button>
       <button class="lv-mini-seek" data-lv-mini-fwd aria-label="Forward 15 seconds" title="Forward 15 seconds">${icon('refresh')}<span>15s</span></button>
       <button class="lv-mini-speed" data-lv-mini-speed aria-label="Playback speed" title="Playback speed">1×</button>
+      <button class="lv-mini-speed lv-mini-sleepbtn" data-lv-mini-sleep aria-label="Sleep timer" title="Sleep timer">${icon('moon')}</button>
     </div>
     <button class="icon-btn lv-mini-close" data-lv-mini-close aria-label="Stop LibriVox narration">${icon('x')}</button>
     <span class="lv-mini-progress"><i data-lv-mini-progress></i></span>`;
@@ -939,6 +1042,10 @@ function buildMini() {
     }
     if (event.target.closest('[data-lv-mini-speed]')) {
       setSpeed();
+      return;
+    }
+    if (event.target.closest('[data-lv-mini-sleep]')) {
+      cycleSleepTimer();
       return;
     }
     if (event.target.closest('[data-lv-mini-close]')) stopLibrivox();
@@ -976,6 +1083,7 @@ function syncMini() {
   if (play) play.innerHTML = icon(playing ? 'pause' : 'play');
   const speed = node.querySelector('[data-lv-mini-speed]');
   if (speed) speed.textContent = `${state.speed}×`;
+  refreshSleepButtons();
   updateMiniProgress();
 }
 
@@ -1157,6 +1265,7 @@ export function openLibrivox(reader = window.lumen?.reader) {
     seek: null,
     play: null,
     speed: null,
+    sleep: null,
     sections: null,
     resume: null,
   };

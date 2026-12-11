@@ -4,7 +4,7 @@ import { db } from './db.js';
 import { detectFormat, unsupportedMessage, probeFile } from './renderers.js';
 import { getPrefs, savePrefs } from './prefs.js';
 import { openBookDetails } from './details.js';
-import { openLibrivox } from './librivox.js';
+import { openLibrivox, getContinueListening, clearContinueListening, resumeLibrivoxRecording } from './librivox.js';
 import {
   toast, modal, contextMenu, confirmDialog, coverBox, coverHTML, formatLabel,
 } from './ui.js';
@@ -35,13 +35,14 @@ export function renderLibrary(app) {
   const importQueue = importQueueMarkup(app);
 
   if (!app.books.length) {
-    view.innerHTML = `${importQueue}${emptyStateMarkup()}`;
+    view.innerHTML = `${importQueue}${continueShelfMarkup()}${emptyStateMarkup()}`;
     view.onclick = e => onLibraryClick(app, e);
     refreshImportQueue(app);
     return;
   }
 
   const hero = recent ? heroMarkup(app, recent) : '';
+  const shelf = query ? '' : continueShelfMarkup();
   const grid = filtered.length
     ? `<div class="book-grid">${filtered.map((b, i) => cardMarkup(app, b, i)).join('')}${query ? '' : addTileMarkup()}</div>`
     : `<div class="no-results">${icon('search')}<h3>${activeCollection ? 'This collection is empty' : 'No books match that search'}</h3><p>${activeCollection ? 'Add books to it from the book menu.' : 'Try a different title, author or file name.'}</p></div>`;
@@ -56,6 +57,7 @@ export function renderLibrary(app) {
   view.innerHTML = `
     ${importQueue}
     ${hero}
+    ${shelf}
     ${collectionBar}
     <div class="section-head">
       <h2>${query ? 'Search results' : (activeCollection || 'All books')}</h2>
@@ -78,6 +80,13 @@ export function renderLibrary(app) {
   view.onclick = e => onLibraryClick(app, e);
   view.onkeydown = e => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
+    const continueCard = e.target.closest('[data-lv-continue]');
+    if (continueCard && !e.target.closest('[data-lv-dismiss]')) {
+      e.preventDefault();
+      const entry = getContinueListening(12).find(item => item.key === continueCard.dataset.lvContinue);
+      if (entry) resumeLibrivoxRecording(entry);
+      return;
+    }
     const openTarget = e.target.closest('[data-open]');
     if (!openTarget || e.target.closest('[data-menu]') || e.target.closest('button:not([data-open])')) return;
     e.preventDefault();
@@ -116,6 +125,39 @@ function pickRecent(app) {
 }
 
 /* ── Markup ───────────────────────────────────────────────────────── */
+function shelfDuration(seconds = 0) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function continueShelfMarkup() {
+  let entries = [];
+  try { entries = getContinueListening(6); } catch { return ''; }
+  if (!entries.length) return '';
+  return `<section class="continue-shelf" aria-label="Continue listening">
+    <div class="continue-head"><h3>${icon('headphones')} Continue listening</h3></div>
+    <div class="continue-row">
+      ${entries.map(entry => {
+        const where = entry.sectionTitle || `Section ${entry.index + 1}`;
+        const left = entry.remaining > 60 ? ` · ${shelfDuration(entry.remaining)} left` : '';
+        return `<div class="continue-card" data-lv-continue="${esc(entry.key)}" role="button" tabindex="0" title="Resume ${esc(entry.title)}">
+          <span class="continue-cover">${entry.cover ? `<img src="${esc(entry.cover)}" alt="" loading="lazy">` : icon('headphones')}</span>
+          <span class="continue-text">
+            <strong>${esc(entry.title)}</strong>
+            <span>${esc(where)}${esc(left)}</span>
+            ${entry.creator ? `<span class="continue-by">${esc(entry.creator)}</span>` : ''}
+          </span>
+          <button type="button" class="icon-btn continue-x" data-lv-dismiss="${esc(entry.key)}" aria-label="Remove from continue listening">${icon('x')}</button>
+          <span class="continue-play">${icon('play')}</span>
+        </div>`;
+      }).join('')}
+    </div>
+  </section>`;
+}
+
 function heroMarkup(app, { book, progress }) {
   const percent = clamp(Math.round(progress?.percent || 0), 0, 100);
   const started = !!progress && percent > 0;
@@ -218,6 +260,18 @@ function emptyStateMarkup() {
 
 /* ── Events ───────────────────────────────────────────────────────── */
 function onLibraryClick(app, e) {
+  const dismiss = e.target.closest('[data-lv-dismiss]');
+  if (dismiss) {
+    clearContinueListening(dismiss.dataset.lvDismiss);
+    renderLibrary(app);
+    return;
+  }
+  const continueCard = e.target.closest('[data-lv-continue]');
+  if (continueCard) {
+    const entry = getContinueListening(12).find(item => item.key === continueCard.dataset.lvContinue);
+    if (entry) resumeLibrivoxRecording(entry);
+    return;
+  }
   if (e.target.closest('[data-voice-generator]')) {
     openVoiceGenerator();
     return;

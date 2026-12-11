@@ -377,7 +377,7 @@ async function searchAudio({ page = null } = {}) {
 
   const params = new URLSearchParams();
   params.set('q', query);
-  for (const field of ['identifier', 'title', 'creator', 'year', 'downloads']) params.append('fl[]', field);
+  for (const field of ['identifier', 'title', 'creator', 'year', 'downloads', 'runtime']) params.append('fl[]', field);
   params.set('rows', String(a.rows));
   params.set('page', String(a.page));
   params.set('output', 'json');
@@ -732,7 +732,7 @@ function audioMain() {
           <span class="dc-audio-text">
             <strong>${esc(item.title || item.identifier)}</strong>
             <span>${esc(creators || 'LibriVox volunteers')}${item.year ? ` · ${esc(item.year)}` : ''}</span>
-            <span>${Number(item.downloads || 0).toLocaleString()} downloads</span>
+            <span>${Number(item.downloads || 0).toLocaleString()} downloads${item.runtime ? ` · runtime ${esc(item.runtime)}` : ''}</span>
           </span>
           ${icon('chevron-right')}
         </button>`;

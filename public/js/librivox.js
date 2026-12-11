@@ -53,6 +53,7 @@ const state = {
   lastSave: 0,
   seeking: false,
   stopping: false,
+  readAlong: null,
 };
 
 /* ── Helpers ─────────────────────────────────────────────────────── */
@@ -421,6 +422,150 @@ export function resumeLibrivoxRecording(entry) {
     if (state.item?.id !== String(entry.id) || !state.sections.length) return;
     playSection(clamp(index, 0, state.sections.length - 1), { time });
   }).catch(() => {});
+}
+
+/* ── Read-along: follow the human voice in the ebook text ──────────
+   The recording keeps playing while the matching book is open in the
+   reader. Each section is matched to a chapter by heading, and the
+   audio position maps proportionally through that chapter's text —
+   approximate, but it keeps the page moving with the voice. */
+
+function findTextBook() {
+  const wanted = normalize(mainTitle(state.item?.title || ''));
+  if (!wanted) return null;
+  const books = window.lumen?.books || [];
+  return books.find(book => normalize(book.title || '') === wanted)
+    || books.find(book => {
+      const title = normalize(book.title || '');
+      return title && (wanted.includes(title) || title.includes(wanted));
+    })
+    || null;
+}
+
+function chapterLabelOf(chapter) {
+  return normalize(chapter?.label || chapter?.title || '');
+}
+
+function matchChapter(chapters, sectionTitle) {
+  const want = normalize(sectionTitle || '');
+  if (!want || !Array.isArray(chapters) || !chapters.length) return null;
+  let best = null;
+  let bestScore = 0;
+  chapters.forEach((chapter, index) => {
+    const head = chapterLabelOf(chapter);
+    if (!head) return;
+    let score = 0;
+    if (head === want) score = 3;
+    else if (head.includes(want) || want.includes(head)) score = 2;
+    else {
+      const wantWords = new Set(want.split(' ').filter(Boolean));
+      const headWords = new Set(head.split(' ').filter(Boolean));
+      const shared = [...wantWords].filter(word => headWords.has(word)).length;
+      score = shared / Math.max(1, Math.min(wantWords.size, headWords.size));
+    }
+    if (score > bestScore) { bestScore = score; best = index; }
+  });
+  return bestScore >= 0.5 ? best : null;
+}
+
+function clearAlongHighlight() {
+  document.querySelectorAll('.lv-along').forEach(el => el.classList.remove('lv-along'));
+}
+
+function stopReadAlong() {
+  const active = state.readAlong;
+  if (!active) return;
+  state.readAlong = null;
+  clearInterval(active.timer);
+  clearAlongHighlight();
+  syncUi();
+}
+
+function tickReadAlong() {
+  const active = state.readAlong;
+  if (!active) return;
+  const reader = window.lumen?.reader;
+  const audio = state.audio;
+  const section = currentSection();
+  if (!reader || reader.record?.id !== active.bookId || !state.item || !section || !audio || !audio.src) {
+    stopReadAlong();
+    return;
+  }
+  if (reader.mode && reader.mode !== 'reflow') {
+    stopReadAlong();
+    toast('Read-along works with reflowable text books (EPUB/TXT), not PDFs or comics.', 'info');
+    return;
+  }
+  if (active.sectionIndex !== state.index) {
+    active.sectionIndex = state.index;
+    active.chapterSynced = false;
+    active.chapterTries = 0;
+    active.lastEl = null;
+    clearAlongHighlight();
+  }
+  if (!active.chapterSynced) {
+    const chapters = reader.book?.chapters;
+    if (Array.isArray(chapters) && chapters.length) {
+      const matched = matchChapter(chapters, section.title);
+      if (matched != null) {
+        if (reader.chapterIndex !== matched) {
+          const direction = matched > reader.chapterIndex ? 1 : -1;
+          document.querySelector(`[data-chapter-nav="${reader.chapterIndex + direction}"]`)?.click();
+          return;
+        }
+        active.chapterSynced = true;
+      } else {
+        active.chapterTries++;
+        if (active.chapterTries > 40) active.chapterSynced = true; // follow the open chapter instead
+      }
+    }
+    if (!active.chapterSynced) return;
+  }
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : section.seconds;
+  if (!duration) return;
+  const fraction = clamp((audio.currentTime || 0) / duration, 0, 1);
+  const elements = [...document.querySelectorAll('#readerStage p, #readerStage h1, #readerStage h2, #readerStage h3, #readerStage h4, #readerStage li, #readerStage blockquote')]
+    .filter(el => el.textContent.trim().length >= 40);
+  if (!elements.length) return;
+  const total = elements.reduce((sum, el) => sum + el.textContent.length, 0) || 1;
+  let target = elements[elements.length - 1];
+  let cumulative = 0;
+  for (const el of elements) {
+    cumulative += el.textContent.length;
+    if (fraction * total <= cumulative) { target = el; break; }
+  }
+  if (target === active.lastEl) return;
+  clearAlongHighlight();
+  target.classList.add('lv-along');
+  active.lastEl = target;
+  try { target.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
+}
+
+function startReadAlong() {
+  const book = findTextBook();
+  if (!book) {
+    const title = mainTitle(state.item?.title || '');
+    toast('Add the ebook text first — opening Discover to find it.', 'info');
+    state.modal?.close('text');
+    import('./discover.js').then(module => module.openDiscover({ tab: 'ebooks', query: title }));
+    return;
+  }
+  if (['pdf', 'cbz', 'cbr'].includes(book.format)) {
+    toast('Read-along works with reflowable text books (EPUB/TXT), not PDFs or comics.', 'info');
+    return;
+  }
+  stopReadAlong();
+  window.lumen?.openBook?.(book.id);
+  state.readAlong = {
+    bookId: book.id,
+    timer: setInterval(tickReadAlong, 800),
+    lastEl: null,
+    sectionIndex: -1,
+    chapterSynced: false,
+    chapterTries: 0,
+  };
+  state.modal?.close('along');
+  toast('Read-along on — the page will follow the recording.', 'info');
 }
 
 /* ── Sleep timer (shared with the reader's narration timer) ──────── */
@@ -1024,6 +1169,7 @@ function renderDetail() {
         <p class="lv-stat">${icon('headphones')} Read by LibriVox volunteers · ${item.sections.length} section${item.sections.length === 1 ? '' : 's'} · ${durationText(item.total)}</p>
         ${description ? `<p class="lv-desc">${esc(description)}</p>` : ''}
         <div class="lv-actions">
+          <button class="btn btn-sm" type="button" data-lv-along>${icon('book')} Read along</button>
           <button class="btn btn-sm" type="button" data-lv-dl-current>${icon('download')} Download section</button>
           <button class="btn btn-sm" type="button" data-lv-dl-all>${icon('download')} Download all</button>
           <button class="btn btn-sm" type="button" data-lv-text>${icon('book')} Read the text</button>
@@ -1063,6 +1209,10 @@ function renderDetail() {
   refreshDownloaded();
 
   main.onclick = event => {
+    if (event.target.closest('[data-lv-along]')) {
+      startReadAlong();
+      return;
+    }
     if (event.target.closest('[data-lv-text]')) {
       const title = mainTitle(state.item?.title || '');
       const creator = Array.isArray(state.item?.creator) ? state.item.creator[0] : (state.item?.creator || '');
@@ -1285,7 +1435,9 @@ function syncMini() {
   const sub = node.querySelector('[data-lv-mini-sub]');
   const play = node.querySelector('[data-lv-mini-play]');
   if (title) title.textContent = state.item?.title || 'LibriVox';
-  if (sub) sub.textContent = section ? `${section.title} · ${state.index + 1} / ${state.sections.length}` : 'LibriVox narration';
+  if (sub) sub.textContent = section
+    ? `${state.readAlong ? 'Read-along · ' : ''}${section.title} · ${state.index + 1} / ${state.sections.length}`
+    : 'LibriVox narration';
   if (play) play.innerHTML = icon(playing ? 'pause' : 'play');
   const speed = node.querySelector('[data-lv-mini-speed]');
   if (speed) speed.textContent = `${state.speed}×`;
@@ -1370,6 +1522,7 @@ async function selectItem(id) {
       try { state.audio.removeAttribute('src'); state.audio.load(); } catch {}
       state.index = -1;
     }
+    if (state.readAlong) stopReadAlong();
     state.item = item;
     state.sections = item.sections;
     if (stillPlaying) {
@@ -1525,6 +1678,7 @@ export function stopLibrivox() {
   const hasAudio = !!state.audio && !!state.audio.getAttribute('src');
   if (!state.item && !hasAudio) return;
   state.stopping = true;
+  stopReadAlong();
   state.wantPlay = false;
   state.retryCount = 0;
   clearStallTimers();

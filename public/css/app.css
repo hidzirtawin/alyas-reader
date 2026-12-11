@@ -2196,6 +2196,13 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
 }
 .lv-mini-progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 
+/* Read-along paragraph following the LibriVox voice. */
+.lv-along {
+  background: var(--accent-soft) !important;
+  border-radius: 6px;
+  transition: background .35s var(--ease);
+}
+
 /* Piper narration now-playing bar (background playback in the library). */
 .tts-np {
   position: fixed; z-index: 76; left: 12px; right: 12px; bottom: 34px;

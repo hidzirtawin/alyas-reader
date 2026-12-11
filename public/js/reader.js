@@ -340,6 +340,7 @@ function getRefs() {
     readerChapterTitle: $('#readerChapterTitle'),
     readerVoiceChip: $('#readerVoiceChip'),
     readerBack: $('#readerBack'),
+    homeBtn: $('#homeBtn'),
     tocBtn: $('#tocBtn'),
     bmBtn: $('#bmBtn'),
     ttsBtn: $('#ttsBtn'),
@@ -413,6 +414,7 @@ function resetReaderUI(state) {
 
 function wireEvents(state) {
   refs.readerBack.onclick = () => closeReader();
+  refs.homeBtn.onclick = () => closeReader();
   refs.tocBtn.onclick = () => toggleToc(state);
   refs.bmBtn.onclick = () => toggleBookmark(state);
   refs.ttsBtn.onclick = () => toggleListen(state);

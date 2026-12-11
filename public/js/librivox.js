@@ -562,6 +562,9 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
   syncUi();
   scrollActiveRow();
   saveProgress(true);
+  // Whenever a free audiobook is playing, the now-playing bar is there as
+  // soon as the full panel is closed (this is a no-op while it is open).
+  showMiniIfNeeded();
 }
 
 function togglePlay() {
@@ -904,12 +907,13 @@ function buildMini() {
   node.innerHTML = `
     <button class="lv-mini-open" data-lv-mini-open>
       <span class="lv-mini-art">${icon('headphones')}</span>
-      <span class="lv-mini-text"><strong data-lv-mini-title></strong><span data-lv-mini-sub></span></span>
+      <span class="lv-mini-text"><strong data-lv-mini-title></strong><span data-lv-mini-sub></span><span class="lv-mini-time" data-lv-mini-time>0:00 / 0:00</span></span>
     </button>
     <div class="lv-mini-controls">
       <button class="lv-mini-seek" data-lv-mini-back aria-label="Back 15 seconds" title="Back 15 seconds">${icon('reset')}<span>15s</span></button>
       <button class="lv-mini-play" data-lv-mini-play aria-label="Play or pause" title="Play or pause"></button>
       <button class="lv-mini-seek" data-lv-mini-fwd aria-label="Forward 15 seconds" title="Forward 15 seconds">${icon('refresh')}<span>15s</span></button>
+      <button class="lv-mini-speed" data-lv-mini-speed aria-label="Playback speed" title="Playback speed">1×</button>
     </div>
     <button class="icon-btn lv-mini-close" data-lv-mini-close aria-label="Stop LibriVox narration">${icon('x')}</button>
     <span class="lv-mini-progress"><i data-lv-mini-progress></i></span>`;
@@ -931,6 +935,10 @@ function buildMini() {
     }
     if (event.target.closest('[data-lv-mini-fwd]')) {
       seekBy(15);
+      return;
+    }
+    if (event.target.closest('[data-lv-mini-speed]')) {
+      setSpeed();
       return;
     }
     if (event.target.closest('[data-lv-mini-close]')) stopLibrivox();
@@ -966,6 +974,8 @@ function syncMini() {
   if (title) title.textContent = state.item?.title || 'LibriVox';
   if (sub) sub.textContent = section ? `${section.title} · ${state.index + 1} / ${state.sections.length}` : 'LibriVox narration';
   if (play) play.innerHTML = icon(playing ? 'pause' : 'play');
+  const speed = node.querySelector('[data-lv-mini-speed]');
+  if (speed) speed.textContent = `${state.speed}×`;
   updateMiniProgress();
 }
 
@@ -978,6 +988,8 @@ function updateMiniProgress() {
     : currentSection()?.seconds || 0;
   const fraction = duration > 0 ? clamp((audio?.currentTime || 0) / duration, 0, 1) : 0;
   bar.style.width = `${fraction * 100}%`;
+  const time = state.mini.querySelector('[data-lv-mini-time]');
+  if (time) time.textContent = `${formatTime(audio?.currentTime || 0)} / ${formatTime(duration)}`;
 }
 
 /* ── Panel ────────────────────────────────────────────────────────── */

@@ -2201,17 +2201,23 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
   content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px;
   background: var(--accent); border-radius: 2px;
 }
-.dc-search { display: flex; align-items: center; gap: 8px; }
+.dc-search { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dc-search-field {
-  flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0;
+  flex: 1 1 220px; display: flex; align-items: center; gap: 8px; min-width: 0;
   padding: 0 11px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
   background: var(--surface); height: 38px;
 }
 .dc-search-field svg { width: 14px; height: 14px; color: var(--ink-3); flex: none; }
-.dc-search-field .input { flex: 1; height: auto; padding: 0; border: 0; background: none; text-transform: none; letter-spacing: normal; }
+.dc-search-field .input { flex: 1 1 auto; min-width: 0; width: 100%; height: auto; padding: 0; border: 0; background: none; text-transform: none; letter-spacing: normal; }
 .dc-search-field .input:focus { outline: none; }
 .dc-search-field:focus-within { border-color: var(--accent); }
-.dc-mode { flex: none; height: 38px; }
+.dc-mode { flex: 0 1 170px; min-width: 0; height: 38px; }
+@media (max-width: 620px) {
+  /* Keep the text field on its own full-width row so typed words stay visible;
+     the search-by selector and button share the row below. */
+  .dc-search-field { flex: 1 1 100%; }
+  .dc-mode { flex: 1 1 auto; }
+}
 .dc-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 2px; }
 .dc-chip {
   padding: 5px 10px; border-radius: 999px; border: 1px solid var(--line);

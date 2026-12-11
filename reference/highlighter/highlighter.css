@@ -1,0 +1,20 @@
+/* Named highlight buckets used by highlighter.js. The colors come from the
+   reader's accent variables and degrade to fixed fallbacks. */
+::highlight(lumen-tts) {
+  background-color: color-mix(in srgb, var(--accent, #b9542f) 26%, transparent);
+  color: inherit;
+}
+::highlight(lumen-tts-word) {
+  background-color: var(--accent-2, #d9774a);
+  color: #fff;
+  border-radius: 2px;
+}
+::highlight(lumen-search) {
+  background-color: color-mix(in srgb, #e9b94c 62%, transparent);
+  color: inherit;
+}
+/* Fallback for browsers without the CSS Highlight API. */
+.tts-block-hl {
+  background: color-mix(in srgb, var(--accent, #b9542f) 18%, transparent) !important;
+  border-radius: 2px;
+}

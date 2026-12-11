@@ -66,12 +66,17 @@ export function chunkSentence(sentence = '', maxChars = 320) {
 }
 
 export function buildSegments(input, { chunkChars = 320, normalize = true } = {}) {
-  const source = normalize
-    ? (Array.isArray(input) ? input.map(item => normalizeForSpeech(item)).join('\n') : normalizeForSpeech(input))
-    : input;
-  const sentences = Array.isArray(source)
-    ? source.map(String).map(s => s.trim()).filter(Boolean)
-    : splitSentences(source);
+  let sentences;
+  if (Array.isArray(input)) {
+    // Sentence array: keep the boundaries 1:1 so callers can map sentence
+    // indices back to their own structures (word/range highlighting).
+    sentences = input
+      .map(item => normalize ? normalizeForSpeech(item) : String(item))
+      .map(s => s.trim())
+      .filter(Boolean);
+  } else {
+    sentences = splitSentences(normalize ? normalizeForSpeech(input) : String(input));
+  }
   const segments = [];
   sentences.forEach((sentence, sentenceIndex) => {
     for (const text of chunkSentence(sentence, chunkChars)) {
@@ -146,6 +151,7 @@ export class SpeechQueue {
     onResume = () => {},
     onState = () => {},
     onSegment = () => {},
+    onSentence = () => {},
     onProgress = () => {},
     onBlocked = () => {},
     onError = () => {},
@@ -175,6 +181,7 @@ export class SpeechQueue {
     this.storage = storage || defaultStorage();
     this.saveIntervalMs = Math.max(750, Number(saveIntervalMs) || 3000);
     this._lastSave = 0;
+    this._lastSentenceIndex = -1;
     this._resumeFraction = 0;
     this._gestureArmed = false;
     this._gestureHandler = null;
@@ -182,6 +189,7 @@ export class SpeechQueue {
     this.onState = onState;
     this.onResume = onResume;
     this.onSegment = onSegment;
+    this.onSentence = onSentence;
     this.onProgress = onProgress;
     this.onBlocked = onBlocked;
     this.onError = onError;
@@ -263,6 +271,7 @@ export class SpeechQueue {
     const target = start == null ? (saved?.index ?? 0) : start;
     const fraction = start == null ? clamp(saved?.fraction || 0, 0, 0.999) : 0;
     this.index = clamp(target, 0, Math.max(0, segments.length - 1));
+    this._lastSentenceIndex = -1;
     this._resumeFraction = fraction;
     this._fraction = 0;
     this._errorStreak = 0;
@@ -501,6 +510,16 @@ export class SpeechQueue {
     try {
       this.onSegment({ index, total: this.segments.length, text: segment.text, sentenceIndex: segment.sentenceIndex });
     } catch {}
+    if (segment.sentenceIndex !== this._lastSentenceIndex) {
+      this._lastSentenceIndex = segment.sentenceIndex;
+      try {
+        this.onSentence({
+          index: segment.sentenceIndex,
+          total: this.sentences.length,
+          text: this.sentences[segment.sentenceIndex] || '',
+        });
+      } catch {}
+    }
 
     let clip;
     try {
@@ -675,12 +694,15 @@ export class SpeechQueue {
     if (!audio) return;
     this._saveResume();
     try {
+      const sentence = this._sentenceProgress();
       this.onProgress({
         index: this.index,
         total: this.segments.length,
         position: audio.currentTime || 0,
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
         state: this.state,
+        sentenceIndex: sentence.sentenceIndex,
+        sentenceFraction: sentence.fraction,
       });
     } catch {}
   }
@@ -756,6 +778,38 @@ export class SpeechQueue {
     for (const type of ['pointerdown', 'touchstart', 'keydown']) {
       document.removeEventListener(type, handler, { capture: true });
     }
+  }
+
+  _sentenceIndex() {
+    return this.segments[this.index]?.sentenceIndex ?? -1;
+  }
+
+  _getClipProgress() {
+    const audio = this.audio;
+    if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+      return { position: audio.currentTime || 0, duration: audio.duration };
+    }
+    return null;
+  }
+
+  _sentenceProgress() {
+    const si = this._sentenceIndex();
+    if (si < 0 || !this.segments.length) return { sentenceIndex: si, fraction: 0, total: 0 };
+    let total = 0;
+    let before = 0;
+    let current = 0;
+    for (let i = 0; i < this.segments.length; i++) {
+      const seg = this.segments[i];
+      if (seg.sentenceIndex !== si) continue;
+      const units = Math.max(1, String(seg.text || '').length);
+      total += units;
+      if (i < this.index) before += units;
+      if (i === this.index) current = units;
+    }
+    const clip = this._getClipProgress();
+    const chunkFraction = clip && clip.duration > 0 ? clamp(clip.position / clip.duration, 0, 1) : 0;
+    const fraction = clamp((before + current * chunkFraction) / (total || 1), 0, 1);
+    return { sentenceIndex: si, fraction, total };
   }
 
   /* ── generation ───────────────────────────────────────────── */

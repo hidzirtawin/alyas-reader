@@ -143,6 +143,9 @@ const queue = new SpeechQueue({
 });
 ```
 
+`load()` accepts either a single string or an array of sentences. An array keeps
+sentence boundaries 1:1, so sentence indices line up with a DOM highlighter.
+
 Methods:
 
 - `load(text | sentences[], { start = null, autoplay, resume, resumeKey })` — returns `{ resumed, index, total }`
@@ -158,8 +161,9 @@ Methods:
 Callbacks:
 
 - `onState(state)` — `idle | loading | playing | paused | blocked | ended`
-- `onSegment({ index, total, text, sentenceIndex })`
-- `onProgress({ index, total, position, duration, state })`
+- `onSegment({ index, total, text, sentenceIndex })` — a synthesis chunk starts
+- `onSentence({ index, total, text })` — playback enters a new sentence
+- `onProgress({ index, total, position, duration, state, sentenceIndex, sentenceFraction })` — `sentenceFraction` is 0–1 within the sentence, for word-level highlighting
 - `onBlocked()` — show your tap-to-resume UI and call `queue.play()` on tap
 - `onError(err)` — log or show a small alert
 

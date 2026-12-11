@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TextHighlighter demo</title>
+<link rel="stylesheet" href="./highlighter.css">
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.6 Georgia, serif; max-width: 720px; margin: 40px auto; padding: 0 18px; }
+  h1 { font-size: 22px; font-family: system-ui, sans-serif; }
+  #article { padding: 8px 4px; }
+  #article p { margin: 0 0 1em; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 14px 0; font-family: system-ui, sans-serif; }
+  button, label { font: 14px system-ui, sans-serif; }
+  button { padding: 7px 12px; }
+  #banner { display: none; padding: 10px 12px; border-radius: 8px; background: #fff3cd; color: #4a3b00; font-family: system-ui, sans-serif; margin: 12px 0; }
+  #banner.show { display: block; }
+</style>
+</head>
+<body>
+<h1>TextHighlighter demo</h1>
+<p style="font-family:system-ui,sans-serif;color:#666">This reads the article with a fake tone and highlights the current sentence and word, exactly as a real narration engine would. Scroll away, then untick Follow to stop it chasing you.</p>
+<div id="article">
+  <p>The morning train was late, so she walked to the end of the platform and watched the light change over the rooftops.</p>
+  <p>A newspaper flapped against the railing. Somewhere below, a porter called out a station name she did not recognise.</p>
+  <p>"We should leave before dark," said Anna. "The roads are safe," the captain replied. "We stay until morning."</p>
+  <p>"You always say that," Anna muttered. "Because it is true," said the captain. "Fine," said Bob. "I will light the lamps myself."</p>
+  <p>She opened her book and read the same paragraph twice without taking in a word of it. The platform clock clicked forward.</p>
+  <p>When the train finally arrived, it was almost empty. She chose a window seat, put her bag beside her, and let the city slide away.</p>
+</div>
+<div class="row">
+  <button id="play">Play</button>
+  <button id="pause">Pause</button>
+  <button id="stop">Stop</button>
+  <button id="prev">Previous</button>
+  <button id="next">Next</button>
+  <label><input id="follow" type="checkbox" checked> Follow</label>
+</div>
+<div id="banner">Autoplay was blocked. <button id="resume">Tap to resume</button></div>
+<script type="module" src="./demo.js"></script>
+</body>
+</html>

@@ -8,8 +8,8 @@
  *     duration is preserved and pitch is decoupled from speed)
  *   - 3-band EQ: bass (low shelf), mid (peaking), treble (high shelf)
  *   - mastering on every clip: DC removal, 60 Hz high-pass, 15 ms
- *     edge fades (no clicks between chunks) and peak levelling to
- *     about -1 dBFS so sentences sit at a consistent level
+ *     edge fades (no clicks between chunks) and RMS levelling to a
+ *     consistent loudness under a -1 dBFS ceiling
  *
  * Everything is deterministic and runs on Float32Arrays, so processed clips
  * can be cached by an eq-aware key. Returns null only for audio it
@@ -360,15 +360,24 @@ export function processWav(arrayBuffer, { semitones = 0, bass = 0, mid = 0, treb
     applyFades(s, sr);
     return s;
   });
-  // Level the clip peak to about -1 dBFS (boosting quiet clips by at
-  // most +12 dB) so consecutive sentences don't jump in volume.
+  // Level by RMS (target about -19 dBFS, boosting quiet clips by at
+  // most +12 dB) so sentences sit at a consistent loudness even when
+  // their peaks differ, then respect a -1 dBFS ceiling.
+  let sumSquares = 0;
+  let samples = 0;
   let peak = 0;
   for (const ch of data) {
-    for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+    for (let i = 0; i < ch.length; i++) {
+      const v = ch[i];
+      sumSquares += v * v;
+      samples++;
+      peak = Math.max(peak, Math.abs(v));
+    }
   }
-  if (peak > 0.001) {
-    const target = 0.89;
-    const gain = peak < target ? Math.min(3.981, target / peak) : target / peak;
+  const rms = samples ? Math.sqrt(sumSquares / samples) : 0;
+  if (rms > 0.001 && peak > 0) {
+    let gain = Math.min(0.112 / rms, 3.981);
+    if (peak * gain > 0.89) gain = 0.89 / peak;
     if (Math.abs(gain - 1) > 0.001) {
       for (const ch of data) for (let i = 0; i < ch.length; i++) ch[i] *= gain;
     }

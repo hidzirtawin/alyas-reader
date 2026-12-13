@@ -241,6 +241,7 @@ export function renderSettings(app) {
               <button class="btn btn-sm" id="restoreLibrary">${icon('upload')} Restore backup</button>
               <input type="file" id="restoreBackup" accept=".zip,application/zip" hidden>
             </div>
+            <p class="hint" id="lastBackupSub">${prefs.lastBackupAt ? `Last backup ${new Date(prefs.lastBackupAt).toLocaleDateString()}.` : 'No backup yet — backups include books, marks, voice and pronunciation settings, and listening progress.'}</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
               <button class="btn btn-sm" id="exportData">${icon('download')} Export notes only</button>
             </div>
@@ -616,6 +617,15 @@ function onSettingsChange(app, e) {
   if (id === 'setHighlight') { savePrefs({ tts: { highlight: e.target.checked } }, { silent: true }); return; }
 }
 
+function readLocalJson(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || '{}');
+    return value && typeof value === 'object' ? value : {};
+  } catch {
+    return {};
+  }
+}
+
 /* ── Export ───────────────────────────────────────────────────────── */
 export async function backupLibrary(app, bookIds = null) {
   if (!window.JSZip) { toast('The backup library did not load. Reload and try again.', 'err'); return; }
@@ -638,7 +648,12 @@ export async function backupLibrary(app, bookIds = null) {
       progress: [...app.progress.values()].filter(rec => !selected || selected.has(rec.bookId)),
       bookmarks: (app.bookmarks || []).filter(rec => !selected || selected.has(rec.bookId)),
       highlights: (app.highlights || []).filter(rec => !selected || selected.has(rec.bookId)),
-      settings: { theme: getPrefs().theme, reader: getPrefs().reader },
+      settings: { theme: getPrefs().theme, reader: getPrefs().reader, tts: getPrefs().tts },
+      librivox: {
+        progress: readLocalJson('alya.librivox.v1'),
+        last: readLocalJson('alya.librivox.last.v1'),
+      },
+      insights: readLocalJson('alya.insights.v1'),
     }, null, 2));
     const folder = zip.folder('files');
     for (let i = 0; i < books.length; i++) {
@@ -651,6 +666,7 @@ export async function backupLibrary(app, bookIds = null) {
     });
     m.close();
     downloadBlob(out, `alyas-reader-backup-${new Date().toISOString().slice(0, 10)}.zip`);
+    savePrefs({ lastBackupAt: Date.now() }, { silent: true });
     toast('Library backup downloaded', 'ok');
   } catch (err) {
     m.close();
@@ -707,6 +723,20 @@ async function restoreLibrary(app, file) {
     for (const rec of manifest.progress || []) if (available.has(rec.bookId)) await db.putProgress(rec);
     for (const rec of manifest.bookmarks || []) if (available.has(rec.bookId)) await db.putBookmark(rec);
     for (const rec of manifest.highlights || []) if (available.has(rec.bookId)) await db.putHighlight(rec);
+    const backupTts = manifest.settings?.tts || manifest.tts;
+    if (backupTts && typeof backupTts === 'object') {
+      try { setTtsPrefs(backupTts); } catch {}
+    }
+    const mergeLocal = (key, incoming) => {
+      if (!incoming || typeof incoming !== 'object') return;
+      try {
+        const current = JSON.parse(localStorage.getItem(key) || '{}');
+        localStorage.setItem(key, JSON.stringify({ ...current, ...incoming }));
+      } catch {}
+    };
+    mergeLocal('alya.librivox.v1', manifest.librivox?.progress);
+    mergeLocal('alya.librivox.last.v1', manifest.librivox?.last);
+    mergeLocal('alya.insights.v1', manifest.insights);
     if (pct) pct.textContent = '100%';
     m.close();
     await app.reload();

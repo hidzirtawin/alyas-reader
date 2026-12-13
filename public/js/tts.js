@@ -1480,6 +1480,22 @@ export class SpeechEngine {
 
     this._chunks = splitLongText(text, this.provider === 'piper' ? this._piperChunkSize() : SYSTEM_CHUNK_CHARS);
     const seekFraction = this._seekFraction;
+    // Fast first audio: when the opening chunk is not cached yet, speak a
+    // shorter first piece right away and generate the rest behind it.
+    if (this.provider === 'piper' && seekFraction == null && this._chunks.length > 1 && this._chunks[0].length > 200) {
+      let cached = false;
+      try { cached = this._cache.has(this._cacheKey(this._chunks[0], this._effectiveVoice(sentence.text))); } catch {}
+      if (!cached) {
+        const cut = this._chunks[0].lastIndexOf(' ', 170);
+        if (cut >= 90) {
+          const head = this._chunks[0].slice(0, cut).trim();
+          const rest = this._chunks[0].slice(cut).trim();
+          if (head && rest) {
+            this._chunks = [head, ...splitLongText(rest, this._piperChunkSize()), ...this._chunks.slice(1)].filter(Boolean);
+          }
+        }
+      }
+    }
     this._seekFraction = null;
     this._chunkIndex = 0;
     this._chunkSeekFraction = null;

@@ -30,6 +30,7 @@ export const SPEEDS = [0.5, 0.75, 0.9, 1, 1.25, 1.5, 1.75, 2];
 const DEFAULTS = {
   theme: 'paper',
   librarySort: 'recent',
+  lastBackupAt: 0,
   reader: {
     font: 'literata',
     size: 19,

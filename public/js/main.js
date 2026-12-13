@@ -405,7 +405,7 @@ async function resumePendingImports(app) {
 async function boot() {
   applyPrefs();
   try { localStorage.removeItem('alya.pendingDownload'); } catch {}
-  await loadPiperCatalog().catch(() => {});
+  loadPiperCatalog().catch(() => {}); // local catalog; never block first paint on it
   app.refreshRail();
   $('#view').innerHTML = `<div class="pdf-loading" style="min-height:44vh;color:var(--ink-3)">
     <div class="spinner" style="border-color:var(--line);border-top-color:var(--accent)"></div>

@@ -524,7 +524,12 @@ function tickReadAlong() {
   }
   const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : section.seconds;
   if (!duration) return;
-  const fraction = clamp((audio.currentTime || 0) / duration, 0, 1);
+  // LibriVox sections carry an announcement intro and outro; on long
+  // sections, trim roughly 12s at each end before mapping to the text.
+  const current = audio.currentTime || 0;
+  const fraction = duration >= 180
+    ? clamp((current - 12) / Math.max(1, duration - 24), 0, 1)
+    : clamp(current / duration, 0, 1);
   const elements = [...document.querySelectorAll('#readerStage p, #readerStage h1, #readerStage h2, #readerStage h3, #readerStage h4, #readerStage li, #readerStage blockquote')]
     .filter(el => el.textContent.trim().length >= 40);
   if (!elements.length) return;

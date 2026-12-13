@@ -94,6 +94,7 @@ export function renderLibrary(app) {
     ${hero}
     ${shelf}
     ${query ? '' : insightsMarkup(app)}
+    ${!query && app.books.length && !app.backupNoticeDismissed && (!prefs.lastBackupAt || Date.now() - prefs.lastBackupAt > 30 * 86400000) ? `<div class="backup-notice">${icon('shield')}<span>${prefs.lastBackupAt ? 'It has been a while since your last backup.' : 'Protect your library with a backup.'} Books, marks, voice settings and listening progress pack into one file.</span><button type="button" class="btn btn-sm" data-backup-now>Back up now</button><button type="button" class="icon-btn" data-backup-dismiss aria-label="Dismiss backup reminder">${icon('x')}</button></div>` : ''}
     ${collectionBar}
     ${statusBar}
     <div class="section-head">
@@ -577,6 +578,15 @@ function onLibraryClick(app, e) {
   }
   if (e.target.closest('[data-add-link]')) {
     openAddLinkModal(app);
+    return;
+  }
+  if (e.target.closest('[data-backup-now]')) {
+    import('./settings.js').then(module => module.backupLibrary(app));
+    return;
+  }
+  if (e.target.closest('[data-backup-dismiss]')) {
+    app.backupNoticeDismissed = true;
+    renderLibrary(app);
     return;
   }
   const cancelImport = e.target.closest('[data-cancel-import]');

@@ -646,6 +646,98 @@ function wireEvents(state) {
   refs.stage.addEventListener('dblclick', onDblClick);
   state.cleanup.push(() => refs.stage.removeEventListener('dblclick', onDblClick));
 
+  // Long-press (touch, pen, or mouse hold) a word to look up its meaning.
+  // Moving far, releasing early, or pressing a control/link cancels it, so
+  // scrolling, dragging a selection, and page taps are unaffected.
+  let pressTimer = null;
+  let pressStart = null;
+  const cancelPress = () => {
+    clearTimeout(pressTimer);
+    pressTimer = null;
+    pressStart = null;
+  };
+  const wordRangeAt = (x, y) => {
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.rangeCount) {
+      const existing = sel.getRangeAt(0);
+      const existingText = existing.toString().trim();
+      if (existingText && !/\s/.test(existingText) && refs.stage.contains(existing.commonAncestorContainer)) {
+        return { range: existing.cloneRange(), text: existingText };
+      }
+    }
+    const caret = document.caretRangeFromPoint?.(x, y);
+    if (!caret) return null;
+    let node = caret.startContainer;
+    let offset = caret.startOffset;
+    if (node.nodeType !== 3) {
+      const child = node.childNodes?.[offset] || node.firstChild;
+      if (child?.nodeType === 3) { node = child; offset = 0; }
+      else {
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        const first = walker.nextNode();
+        if (!first) return null;
+        node = first;
+        offset = 0;
+      }
+    }
+    const text = node.textContent || '';
+    const wordRe = /[\p{L}][\p{L}'’-]*/gu;
+    let match;
+    while ((match = wordRe.exec(text))) {
+      if (offset >= match.index && offset <= match.index + match[0].length) {
+        const range = document.createRange();
+        range.setStart(node, match.index);
+        range.setEnd(node, match.index + match[0].length);
+        return { range, text: match[0] };
+      }
+      if (match.index > offset) break;
+    }
+    return null;
+  };
+  const onPressStart = e => {
+    if (state.mode === 'comic') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('a,button,[data-chapter-nav]')) return;
+    if (state.mode === 'reflow' && state.article && !state.article.contains(e.target)) return;
+    pressStart = { x: e.clientX, y: e.clientY };
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      if (!pressStart) return;
+      const { x, y } = pressStart;
+      pressStart = null;
+      const found = wordRangeAt(x, y);
+      if (!found?.text) return;
+      state.longPressAt = Date.now();
+      try {
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(found.range);
+      } catch {}
+      try { navigator.vibrate?.(15); } catch {}
+      openDictionary(found.text, state.book?.language || 'en');
+    }, 550);
+  };
+  const onPressMove = e => {
+    if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 12) cancelPress();
+  };
+  const onPressContext = e => {
+    if (state.longPressAt && Date.now() - state.longPressAt < 900) e.preventDefault();
+  };
+  refs.stage.addEventListener('pointerdown', onPressStart);
+  refs.stage.addEventListener('pointermove', onPressMove, { passive: true });
+  refs.stage.addEventListener('pointerup', cancelPress);
+  refs.stage.addEventListener('pointercancel', cancelPress);
+  refs.stage.addEventListener('contextmenu', onPressContext);
+  state.cleanup.push(() => {
+    cancelPress();
+    refs.stage.removeEventListener('pointerdown', onPressStart);
+    refs.stage.removeEventListener('pointermove', onPressMove);
+    refs.stage.removeEventListener('pointerup', cancelPress);
+    refs.stage.removeEventListener('pointercancel', cancelPress);
+    refs.stage.removeEventListener('contextmenu', onPressContext);
+  });
+
   const onDocDown = e => {
     if (!refs.typePanel.hidden && !refs.typePanel.contains(e.target) && !refs.typeBtn.contains(e.target)) closeTypePanel(state);
   };
@@ -3497,6 +3589,7 @@ function openMoreMenu(state) {
    ═══════════════════════════════════════════════════════════════════ */
 
 function handleStageClick(state, e) {
+  if (state.longPressAt && Date.now() - state.longPressAt < 800) return;
   if (state.mode === 'pdf' || state.mode === 'comic') return;
 
   const nav = e.target.closest('[data-chapter-nav]');

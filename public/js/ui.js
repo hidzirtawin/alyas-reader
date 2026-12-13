@@ -272,6 +272,7 @@ export function shortcutsModal() {
     ['Open contents', ['C']],
     ['Reading appearance', ['A']],
     ['Jump to a page or chapter', ['G']],
+    ['Look up a word meaning', ['Double-tap', 'Long-press']],
     ['Close panels / reader', ['Esc']],
     ['Add files (library)', ['⌘', 'O']],
     ['Search library', ['/']],

@@ -575,7 +575,7 @@ function onSettingsChange(app, e) {
 }
 
 /* ── Export ───────────────────────────────────────────────────────── */
-async function backupLibrary(app) {
+export async function backupLibrary(app, bookIds = null) {
   if (!window.JSZip) { toast('The backup library did not load. Reload and try again.', 'err'); return; }
   const m = modal({
     eyebrow: 'Backup',
@@ -586,15 +586,16 @@ async function backupLibrary(app) {
   const pct = m.bodyEl.querySelector('#backupPct');
   try {
     const zip = new window.JSZip();
-    const books = app.books.map(b => ({ ...b }));
+    const selected = bookIds ? new Set(bookIds) : null;
+    const books = app.books.filter(b => !selected || selected.has(b.id)).map(b => ({ ...b }));
     zip.file('manifest.json', JSON.stringify({
       app: 'Alya’s Reader',
       version: 2,
       exportedAt: new Date().toISOString(),
       books,
-      progress: [...app.progress.values()],
-      bookmarks: app.bookmarks,
-      highlights: app.highlights,
+      progress: [...app.progress.values()].filter(rec => !selected || selected.has(rec.bookId)),
+      bookmarks: (app.bookmarks || []).filter(rec => !selected || selected.has(rec.bookId)),
+      highlights: (app.highlights || []).filter(rec => !selected || selected.has(rec.bookId)),
       settings: { theme: getPrefs().theme, reader: getPrefs().reader },
     }, null, 2));
     const folder = zip.folder('files');

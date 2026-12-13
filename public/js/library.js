@@ -17,7 +17,7 @@ export function renderLibrary(app) {
   if (!view) return;
   const prefs = getPrefs();
   const query = (app.search || '').trim();
-  const all = sortBooks(app.books, prefs.librarySort);
+  const all = sortBooks(app.books, prefs.librarySort, id => app.progress.get(id));
   const collections = [...new Set(all.flatMap(b => b.collections || []))].sort((a, b) => a.localeCompare(b));
   let activeCollection = app.collectionFilter || '';
   if (activeCollection && !collections.includes(activeCollection)) {
@@ -43,9 +43,25 @@ export function renderLibrary(app) {
 
   const hero = recent ? heroMarkup(app, recent) : '';
   const shelf = query ? '' : continueShelfMarkup();
-  const grid = filtered.length
-    ? `<div class="book-grid">${filtered.map((b, i) => cardMarkup(app, b, i)).join('')}${query ? '' : addTileMarkup()}</div>`
-    : `<div class="no-results">${icon('search')}<h3>${activeCollection ? 'This collection is empty' : 'No books match that search'}</h3><p>${activeCollection ? 'Add books to it from the book menu.' : 'Try a different title, author or file name.'}</p></div>`;
+  const statusFilter = app.libraryFilter || 'all';
+  const statusFiltered = filtered.filter(book => {
+    if (statusFilter === 'finished') return isFinishedBook(book, app.progress.get(book.id));
+    const progress = app.progress.get(book.id);
+    if (statusFilter === 'unread') return !isStartedBook(book, progress);
+    if (statusFilter === 'progress') return isStartedBook(book, progress) && !isFinishedBook(book, progress);
+    return true;
+  });
+  const renderLimit = app.renderLimit || 120;
+  const visibleBooks = statusFiltered.slice(0, renderLimit);
+  const listView = prefs.libraryView === 'list';
+  const grid = statusFiltered.length
+    ? (listView
+      ? `<div class="book-list">${visibleBooks.map((b, i) => listRowMarkup(app, b, i)).join('')}</div>`
+      : `<div class="book-grid">${visibleBooks.map((b, i) => cardMarkup(app, b, i)).join('')}${query || statusFiltered.length > renderLimit ? '' : addTileMarkup()}</div>`)
+      + (statusFiltered.length > renderLimit
+        ? `<div class="show-more-row"><button class="btn" type="button" data-show-more>Show more (${statusFiltered.length - renderLimit} remaining)</button></div>`
+        : '')
+    : `<div class="no-results">${icon('search')}<h3>${statusFilter === 'finished' ? 'Nothing finished here yet' : statusFilter !== 'all' ? 'No books in this view' : activeCollection ? 'This collection is empty' : 'No books match that search'}</h3><p>${statusFilter !== 'all' ? 'Try another filter above.' : activeCollection ? 'Add books to it from the book menu.' : 'Try a different title, author or note.'}</p></div>`;
   const collectionBar = collections.length ? `<div class="collection-bar">
     <button class="collection-chip${!activeCollection ? ' is-active' : ''}" data-collection="">All books <span>${all.length}</span></button>
     ${collections.map(c => {
@@ -53,6 +69,25 @@ export function renderLibrary(app) {
       return `<button class="collection-chip${activeCollection === c ? ' is-active' : ''}" data-collection="${esc(c)}">${esc(c)} <span>${count}</span></button>`;
     }).join('')}
   </div>` : '';
+  const counts = {
+    all: filtered.length,
+    unread: filtered.filter(b => !isStartedBook(b, app.progress.get(b.id))).length,
+    progress: filtered.filter(b => isStartedBook(b, app.progress.get(b.id)) && !isFinishedBook(b, app.progress.get(b.id))).length,
+    finished: filtered.filter(b => isFinishedBook(b, app.progress.get(b.id))).length,
+  };
+  const statusBar = `<div class="collection-bar status-bar" role="group" aria-label="Reading status filter">
+    ${[['all', 'All'], ['unread', 'Unread'], ['progress', 'In progress'], ['finished', 'Finished']].map(([value, label]) => `
+      <button type="button" class="collection-chip${statusFilter === value ? ' is-active' : ''}" data-status-filter="${value}" aria-pressed="${statusFilter === value}">${label} <span>${counts[value]}</span></button>`).join('')}
+  </div>`;
+  const bulkBar = app.selectionMode ? `<div class="bulk-bar" role="region" aria-label="Selected books">
+    <strong data-selection-count>${app.selectedBooks.size} selected</strong>
+    <button type="button" class="btn btn-sm" data-bulk-collections>${icon('folder')} Collections</button>
+    <button type="button" class="btn btn-sm" data-bulk-backup>${icon('download')} Backup</button>
+    <button type="button" class="btn btn-sm btn-danger" data-bulk-delete>Delete</button>
+    <span class="spacer"></span>
+    <button type="button" class="btn btn-sm" data-select-toggle>Done</button>
+  </div>` : '';
+  const marksSection = query ? deepMarksMarkup(app, query) : '';
 
   view.innerHTML = `
     ${importQueue}
@@ -60,10 +95,15 @@ export function renderLibrary(app) {
     ${shelf}
     ${query ? '' : insightsMarkup(app)}
     ${collectionBar}
+    ${statusBar}
     <div class="section-head">
       <h2>${query ? 'Search results' : (activeCollection || 'All books')}</h2>
-      <span class="count">${filtered.length}${query ? ` of ${inCollection.length}` : ''}</span>
+      <span class="count">${statusFilter === 'all' ? filtered.length : statusFiltered.length}${query ? ` of ${inCollection.length}` : ''}</span>
       <span class="spacer"></span>
+      <button class="btn btn-sm" type="button" data-add-link title="Add a book from a web link">${icon('link')} Link</button>
+      <button class="btn btn-sm" type="button" data-duplicates title="Find likely duplicate books">${icon('copy')} Duplicates</button>
+      ${app.selectionMode ? '' : `<button class="btn btn-sm" type="button" data-select-toggle>Select</button>`}
+      <button class="btn btn-sm" type="button" data-view-toggle aria-label="${listView ? 'Grid view' : 'List view'}" title="${listView ? 'Grid view' : 'List view'}">${icon(listView ? 'book' : 'list')}</button>
       <button class="btn btn-sm" data-discover>${icon('search')} Discover</button>
       <button class="btn btn-sm" data-voice-generator>${icon('sparkles')} Voice-Generator</button>
       ${query ? '' : `<label class="sort-wrap">
@@ -72,10 +112,16 @@ export function renderLibrary(app) {
           <option value="added"${prefs.librarySort === 'added' ? ' selected' : ''}>Recently added</option>
           <option value="title"${prefs.librarySort === 'title' ? ' selected' : ''}>Title A–Z</option>
           <option value="author"${prefs.librarySort === 'author' ? ' selected' : ''}>Author A–Z</option>
+          <option value="progress"${prefs.librarySort === 'progress' ? ' selected' : ''}>Progress</option>
+          <option value="size"${prefs.librarySort === 'size' ? ' selected' : ''}>Size</option>
+          <option value="format"${prefs.librarySort === 'format' ? ' selected' : ''}>Format</option>
+          <option value="language"${prefs.librarySort === 'language' ? ' selected' : ''}>Language</option>
         </select>${icon('chevron-down')}
       </label>`}
     </div>
+    ${bulkBar}
     ${grid}
+    ${marksSection}
   `;
 
   view.onclick = e => onLibraryClick(app, e);
@@ -87,6 +133,14 @@ export function renderLibrary(app) {
       const entry = getContinueListening(12).find(item => item.key === continueCard.dataset.lvContinue);
       if (entry) resumeLibrivoxRecording(entry);
       return;
+    }
+    if (app.selectionMode) {
+      const card = e.target.closest('[data-book-id]');
+      if (card && !e.target.closest('[data-menu]')) {
+        e.preventDefault();
+        card.querySelector('[data-open]')?.click();
+        return;
+      }
     }
     const openTarget = e.target.closest('[data-open]');
     if (!openTarget || e.target.closest('[data-menu]') || e.target.closest('button:not([data-open])')) return;
@@ -105,12 +159,28 @@ export function renderLibrary(app) {
 }
 
 /* ── Sorting / recent ─────────────────────────────────────────────── */
-function sortBooks(books, mode = 'recent') {
+function isFinishedBook(book, progress) {
+  if (book?.readingStatus === 'finished') return true;
+  if (book?.readingStatus === 'active') return false;
+  return (progress?.percent || 0) >= 99.5;
+}
+
+function isStartedBook(book, progress) {
+  const percent = progress?.percent || 0;
+  return percent > 0.5 || (progress?.chapterIndex || 0) > 0 || (progress?.page || 1) > 1;
+}
+
+function sortBooks(books, mode = 'recent', progressOf = null) {
   const copy = [...books];
+  const byTitle = (a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
   switch (mode) {
-    case 'title': return copy.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' }));
-    case 'author': return copy.sort((a, b) => (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' }) || (a.title || '').localeCompare(b.title || ''));
+    case 'title': return copy.sort(byTitle);
+    case 'author': return copy.sort((a, b) => (a.author || '').localeCompare(b.author || '', undefined, { sensitivity: 'base' }) || byTitle(a, b));
     case 'added': return copy.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    case 'progress': return copy.sort((a, b) => ((progressOf?.(b.id)?.percent || 0) - (progressOf?.(a.id)?.percent || 0)) || byTitle(a, b));
+    case 'size': return copy.sort((a, b) => (b.size || 0) - (a.size || 0));
+    case 'format': return copy.sort((a, b) => String(a.format || '').localeCompare(String(b.format || '')) || byTitle(a, b));
+    case 'language': return copy.sort((a, b) => String(a.language || '').localeCompare(String(b.language || '')) || byTitle(a, b));
     default: return copy.sort((a, b) => (b.lastOpenedAt || b.addedAt || 0) - (a.lastOpenedAt || a.addedAt || 0));
   }
 }
@@ -217,15 +287,22 @@ function heroMarkup(app, { book, progress }) {
     </section>`;
 }
 
+function bookStatusSub(book, progress) {
+  const percent = progress ? clamp(progress.percent || 0, 0, 100) : 0;
+  const finished = isFinishedBook(book, progress);
+  return `${formatLabel(book.format)} <span class="dot"></span> ${finished ? 'Finished' : percent > 0 ? `${Math.round(percent)}%` : 'New'}`;
+}
+
 function cardMarkup(app, book, i) {
   const progress = app.progress.get(book.id);
   const percent = progress ? clamp(progress.percent || 0, 0, 100) : 0;
-  const finished = percent >= 99.5;
-  const sub = `${formatLabel(book.format)} <span class="dot"></span> ${finished ? 'Finished' : percent > 0 ? `${Math.round(percent)}%` : 'New'}`;
+  const selected = app.selectionMode && app.selectedBooks.has(book.id);
+  const sub = bookStatusSub(book, progress);
   return `
-    <article class="book-card" data-book-id="${esc(book.id)}" style="animation-delay:${Math.min(i * 24, 360)}ms">
+    <article class="book-card${selected ? ' is-selected' : ''}" data-book-id="${esc(book.id)}" style="animation-delay:${Math.min(i * 24, 360)}ms">
       <div class="book-cover" data-open tabindex="0" role="button" aria-label="Read ${esc(book.title || 'this book')}" title="Read ${esc(book.title || '')}">
         ${coverHTML(book)}
+        ${app.selectionMode ? `<span class="card-check${selected ? ' is-checked' : ''}" aria-hidden="true">${icon('check')}</span>` : ''}
         <span class="book-badge">${formatLabel(book.format)}</span>
         ${percent > 0 ? `<span class="book-progress"><i style="width:${percent}%"></i></span>` : ''}
         <button class="card-menu-btn" data-menu aria-label="Book options">${icon('more')}</button>
@@ -236,6 +313,149 @@ function cardMarkup(app, book, i) {
         <div class="book-sub">${sub}</div>
       </div>
     </article>`;
+}
+
+function listRowMarkup(app, book, i) {
+  const progress = app.progress.get(book.id);
+  const percent = progress ? clamp(progress.percent || 0, 0, 100) : 0;
+  const selected = app.selectionMode && app.selectedBooks.has(book.id);
+  return `
+    <article class="book-row${selected ? ' is-selected' : ''}" data-book-id="${esc(book.id)}" style="animation-delay:${Math.min(i * 24, 360)}ms">
+      ${app.selectionMode ? `<span class="card-check row-check${selected ? ' is-checked' : ''}" aria-hidden="true">${icon('check')}</span>` : ''}
+      <div class="book-row-cover" data-open tabindex="0" role="button" aria-label="Read ${esc(book.title || 'this book')}" title="Read ${esc(book.title || '')}">${coverHTML(book, { mini: true })}</div>
+      <div class="book-row-info" data-open>
+        <div class="book-title">${esc(book.title || 'Untitled')}</div>
+        <div class="book-author">${esc(book.author || 'Unknown author')}</div>
+        <div class="book-sub">${bookStatusSub(book, progress)}${book.language ? ` · ${esc(book.language)}` : ''}</div>
+        ${percent > 0 ? `<span class="row-progress"><i style="width:${percent}%"></i></span>` : ''}
+      </div>
+      <button class="card-menu-btn row-menu-btn" data-menu aria-label="Book options">${icon('more')}</button>
+    </article>`;
+}
+
+function deepMarksMarkup(app, query) {
+  const needle = query.toLowerCase();
+  const byId = new Map((app.books || []).map(book => [book.id, book]));
+  const highlights = (app.highlights || []).filter(item =>
+    `${item.text || ''} ${item.note || ''}`.toLowerCase().includes(needle));
+  const bookmarks = (app.bookmarks || []).filter(item =>
+    `${item.snippet || ''} ${item.note || ''} ${item.chapterTitle || ''}`.toLowerCase().includes(needle));
+  if (!highlights.length && !bookmarks.length) return '';
+  const row = (item, kind) => {
+    const book = byId.get(item.bookId);
+    if (!book) return '';
+    const target = kind === 'highlight'
+      ? { chapterIndex: item.chapterIndex ?? 0, highlightId: item.id }
+      : { chapterIndex: item.chapterIndex ?? 0, ratio: item.ratio ?? 0, page: item.page ?? undefined };
+    const text = kind === 'highlight' ? (item.text || item.note || '') : (item.snippet || item.note || 'Saved spot');
+    return `<div class="mark-row" data-deep-mark data-book="${esc(book.id)}" data-target='${esc(JSON.stringify(target))}' role="button" tabindex="0">
+      <div class="mark-ico${kind === 'highlight' ? ' hl' : ''}">${icon(kind === 'highlight' ? 'highlighter' : 'bookmark')}</div>
+      <div class="mark-body">
+        <div class="mark-top"><span class="mark-chapter">${esc(book.title || 'Untitled')}</span><span class="mark-date">${esc(item.chapterTitle || (item.page ? `Page ${item.page}` : ''))}</span></div>
+        <div class="mark-text">${esc(text)}</div>
+        ${item.note && kind === 'highlight' ? `<div class="mark-text mark-note">${esc(item.note)}</div>` : ''}
+      </div>
+    </div>`;
+  };
+  return `<section class="deep-marks" aria-label="Matching bookmarks and highlights">
+    <div class="continue-head"><h3>${icon('bookmark')} In your marks</h3></div>
+    ${highlights.map(item => row(item, 'highlight')).join('')}
+    ${bookmarks.map(item => row(item, 'bookmark')).join('')}
+  </section>`;
+}
+
+async function removeBookRecord(app, bookId) {
+  await db.deleteBook(bookId);
+  app.books = (app.books || []).filter(book => book.id !== bookId);
+  app.bookmarks = (app.bookmarks || []).filter(item => item.bookId !== bookId);
+  app.highlights = (app.highlights || []).filter(item => item.bookId !== bookId);
+  app.progress.delete(bookId);
+  app.selectedBooks?.delete(bookId);
+}
+
+function openBulkCollections(app) {
+  const books = (app.books || []).filter(book => app.selectedBooks.has(book.id));
+  if (!books.length) return;
+  const all = [...new Set(books.flatMap(b => b.collections || []))].sort((a, b) => a.localeCompare(b));
+  const every = name => books.every(book => (book.collections || []).includes(name));
+  const body = document.createElement('div');
+  body.innerHTML = `
+    <p class="hint" style="margin-bottom:10px">Choose collections for ${books.length} selected book${books.length === 1 ? '' : 's'}.</p>
+    ${all.length ? `<div class="collection-picker">${all.map(name => `
+      <label class="collection-check">
+        <input type="checkbox" value="${esc(name)}"${every(name) ? ' checked' : ''}>
+        <span>${esc(name)}</span>
+      </label>`).join('')}</div>` : '<div class="voice-none">No collections yet.</div>'}
+    <div class="field" style="margin-top:14px">
+      <label for="bulkNewCollection">New collection</label>
+      <input class="input" id="bulkNewCollection" placeholder="e.g. Bedtime reading" autocomplete="off">
+    </div>`;
+  const foot = document.createElement('div');
+  foot.innerHTML = '<button class="btn" data-cancel>Cancel</button><button class="btn btn-primary" data-save>Save collections</button>';
+  const m = modal({ eyebrow: 'Library', title: 'Collections', body, foot });
+  foot.querySelector('[data-cancel]').onclick = () => m.close('cancel');
+  foot.querySelector('[data-save]').onclick = async () => {
+    const chosen = new Set([...body.querySelectorAll('input[type="checkbox"]:checked')].map(i => i.value));
+    const fresh = body.querySelector('#bulkNewCollection')?.value.trim();
+    if (fresh) chosen.add(fresh);
+    const collections = [...chosen].sort((a, b) => a.localeCompare(b));
+    for (const book of books) {
+      await db.updateBook(book.id, { collections });
+      book.collections = collections;
+    }
+    m.close('save');
+    renderLibrary(app);
+    toast(collections.length ? 'Collections updated' : 'Removed from all collections', 'ok');
+  };
+}
+
+function openDuplicates(app) {
+  const normalizePart = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const groups = new Map();
+  for (const book of app.books || []) {
+    if (!book.size) continue;
+    const key = `${book.size}|${normalizePart(book.title)}|${normalizePart(book.author)}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(book);
+  }
+  const dupes = [...groups.values()].filter(group => group.length > 1);
+  const body = document.createElement('div');
+  const renderBody = () => {
+    if (!dupes.length) {
+      body.innerHTML = '<p class="hint">No likely duplicates found. A match needs the same file size plus the same title and author.</p>';
+      return;
+    }
+    body.innerHTML = `<p class="hint" style="margin-bottom:10px">These books have identical size, title and author — they may be the same file added twice.</p>`
+      + dupes.map((group, gi) => `<div class="dup-group">
+          ${group.map(book => `<div class="dup-row">
+            <span class="dup-text"><strong>${esc(book.title || 'Untitled')}</strong><em>${esc(book.author || 'Unknown author')} · ${formatLabel(book.format)} · ${(book.size / 1024 / 1024).toFixed(1)} MB</em></span>
+            <button type="button" class="btn btn-sm btn-danger" data-dup-remove="${esc(book.id)}">Remove</button>
+          </div>`).join('')}
+        </div>`).join('');
+    body.querySelectorAll('[data-dup-remove]').forEach(btn => {
+      btn.onclick = async () => {
+        const book = (app.books || []).find(entry => entry.id === btn.dataset.dupRemove);
+        if (!book) return;
+        const ok = await confirmDialog({
+          title: 'Remove this copy?',
+          message: `“${book.title || 'Untitled'}” and its position/marks will be deleted from this device. Other copies stay.`,
+          confirmLabel: 'Remove copy',
+        });
+        if (!ok) return;
+        await removeBookRecord(app, book.id);
+        const gi = dupes.findIndex(group => group.some(entry => entry.id === book.id));
+        if (gi >= 0) {
+          dupes[gi] = dupes[gi].filter(entry => entry.id !== book.id);
+          if (dupes[gi].length < 2) dupes.splice(gi, 1);
+        }
+        renderBody();
+        renderLibrary(app);
+        toast('Duplicate removed', 'ok');
+      };
+    });
+  };
+  renderBody();
+  modal({ eyebrow: 'Library', title: 'Likely duplicates', body, wide: true });
 }
 
 function addTileMarkup() {
@@ -305,6 +525,63 @@ function onLibraryClick(app, e) {
     if (entry) resumeLibrivoxRecording(entry);
     return;
   }
+  if (e.target.closest('[data-bulk-collections]')) {
+    openBulkCollections(app);
+    return;
+  }
+  if (e.target.closest('[data-bulk-backup]')) {
+    const ids = [...app.selectedBooks];
+    if (ids.length) import('./settings.js').then(module => module.backupLibrary(app, ids));
+    return;
+  }
+  if (e.target.closest('[data-bulk-delete]')) {
+    const books = (app.books || []).filter(book => app.selectedBooks.has(book.id));
+    if (!books.length) return;
+    confirmDialog({
+      title: `Remove ${books.length} book${books.length === 1 ? '' : 's'}?`,
+      message: 'Their files, reading positions, bookmarks and highlights will be deleted from this device.',
+      confirmLabel: 'Remove books',
+    }).then(async ok => {
+      if (!ok) return;
+      for (const book of books) await removeBookRecord(app, book.id);
+      app.selectionMode = false;
+      app.selectedBooks.clear();
+      await app.reload();
+      toast(books.length === 1 ? 'Book removed' : `${books.length} books removed`, 'ok');
+    });
+    return;
+  }
+  if (e.target.closest('[data-select-toggle]')) {
+    app.selectionMode = !app.selectionMode;
+    if (!app.selectionMode) app.selectedBooks.clear();
+    renderLibrary(app);
+    return;
+  }
+  const statusChip = e.target.closest('[data-status-filter]');
+  if (statusChip) {
+    app.libraryFilter = statusChip.dataset.statusFilter || 'all';
+    app.renderLimit = 120;
+    renderLibrary(app);
+    return;
+  }
+  if (e.target.closest('[data-view-toggle]')) {
+    savePrefs({ libraryView: getPrefs().libraryView === 'list' ? 'grid' : 'list' }, { silent: true });
+    renderLibrary(app);
+    return;
+  }
+  if (e.target.closest('[data-show-more]')) {
+    app.renderLimit = (app.renderLimit || 120) + 240;
+    renderLibrary(app);
+    return;
+  }
+  if (e.target.closest('[data-add-link]')) {
+    openAddLinkModal(app);
+    return;
+  }
+  if (e.target.closest('[data-duplicates]')) {
+    openDuplicates(app);
+    return;
+  }
   if (e.target.closest('[data-voice-generator]')) {
     openVoiceGenerator();
     return;
@@ -341,6 +618,27 @@ function onLibraryClick(app, e) {
     if (!recent) return;
     const listen = !!e.target.closest('[data-hero-listen]');
     app.openBook(recent.book.id, targetFromProgress(recent.progress, listen));
+    return;
+  }
+  if (app.selectionMode && !e.target.closest('[data-menu]')) {
+    const card = e.target.closest('[data-book-id]');
+    if (card) {
+      const id = card.dataset.bookId;
+      if (app.selectedBooks.has(id)) app.selectedBooks.delete(id);
+      else app.selectedBooks.add(id);
+      const selected = app.selectedBooks.has(id);
+      card.classList.toggle('is-selected', selected);
+      card.querySelector('.card-check')?.classList.toggle('is-checked', selected);
+      const count = document.querySelector('[data-selection-count]');
+      if (count) count.textContent = `${app.selectedBooks.size} selected`;
+      return;
+    }
+  }
+  const deepMark = e.target.closest('[data-deep-mark]');
+  if (deepMark) {
+    let target = {};
+    try { target = JSON.parse(deepMark.dataset.target || '{}'); } catch {}
+    app.openBook(deepMark.dataset.book, target);
     return;
   }
   const openTarget = e.target.closest('[data-open]');
@@ -412,6 +710,17 @@ function openCardMenu(app, book, anchor) {
     { sep: true },
     { label: 'Book details', icon: 'info', onSelect: () => openBookDetails(app, book) },
     { label: 'Collections…', icon: 'folder', onSelect: () => openCollections(app, book) },
+    {
+      label: isFinishedBook(book, progress) ? 'Mark as not finished' : 'Mark as finished',
+      icon: 'check',
+      onSelect: async () => {
+        const status = isFinishedBook(book, progress) ? 'active' : 'finished';
+        await db.updateBook(book.id, { readingStatus: status });
+        book.readingStatus = status;
+        renderLibrary(app);
+        toast(status === 'finished' ? 'Marked as finished' : 'Marked as not finished', 'ok');
+      },
+    },
     { sep: true },
     {
       label: 'Remove from library', icon: 'trash', danger: true, onSelect: async () => {

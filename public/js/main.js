@@ -25,6 +25,10 @@ const app = {
   storage: { used: 0, quota: 0 },
   search: '',
   collectionFilter: '',
+  libraryFilter: 'all',
+  selectionMode: false,
+  selectedBooks: new Set(),
+  renderLimit: 120,
   marksTab: 'bookmarks',
   pauseTTS: null,
 

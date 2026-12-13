@@ -1,7 +1,7 @@
 /* Curated free-book sources. Links open in a new tab; nothing is downloaded
    or bundled by Alya's Reader. Piracy mirrors are intentionally excluded. */
 
-import { modal } from './ui.js';
+import { modal, toast } from './ui.js';
 import { esc, icon } from './util.js';
 import { openDiscover } from './discover.js';
 
@@ -164,6 +164,21 @@ const GROUPS = [
   },
 ];
 
+const CUSTOM_LINKS_KEY = 'alya.customLinks.v1';
+
+function loadCustomLinks() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CUSTOM_LINKS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter(link => link?.url) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomLinks(links) {
+  try { localStorage.setItem(CUSTOM_LINKS_KEY, JSON.stringify(links)); } catch {}
+}
+
 export function openBookSources() {
   const body = document.createElement('div');
   body.className = 'sources';
@@ -192,6 +207,17 @@ export function openBookSources() {
             </a>`).join('')}
         </div>
       </section>`).join('')}
+    <section class="source-group" id="customLinksGroup">
+      <h3>Your links</h3>
+      <p class="source-blurb">Shortcuts you add yourself. Stored only on this device; Alya’s Reader does not check or endorse them.</p>
+      <div class="source-grid" id="customLinks"></div>
+      <form class="custom-form" id="customLinkForm">
+        <input class="input" id="customLinkName" placeholder="Name (e.g. My book site)" aria-label="Link name" autocomplete="off">
+        <input class="input" id="customLinkUrl" type="url" inputmode="url" placeholder="https://example.org" aria-label="Link address" autocomplete="off" spellcheck="false">
+        <button class="btn btn-sm" type="submit">${icon('plus')} Add link</button>
+      </form>
+      <p class="link-error" id="customLinkError" hidden></p>
+    </section>
     <p class="sources-note">
       <strong>Not linked here:</strong> Library Genesis, Z-Library, Anna’s Archive,
       PDF Drive, Ocean of PDF, PDF Room and similar mirrors. They distribute
@@ -209,6 +235,63 @@ export function openBookSources() {
       <span class="hint" style="margin-left:auto">EPUB · PDF · DOCX · ODT · RTF · HTML · FB2 · TXT · CBZ · CBR</span>
     </div>`,
     onMount: ({ bodyEl, footEl, close }) => {
+      const customBox = bodyEl.querySelector('#customLinks');
+      const renderCustom = () => {
+        const links = loadCustomLinks();
+        if (!customBox) return;
+        customBox.innerHTML = links.length
+          ? links.map((link, index) => `
+            <div class="source-card custom-card">
+              <a class="custom-main" href="${esc(link.url)}" target="_blank" rel="noopener noreferrer" data-custom-open>
+                <span class="source-name">${esc(link.name || link.host || link.url)}${icon('arrow-right')}</span>
+                <span class="source-desc">Your shortcut</span>
+                <span class="source-host">${esc(link.host || '')}</span>
+              </a>
+              <button type="button" class="icon-btn custom-remove" data-custom-remove="${index}" aria-label="Remove link">${icon('x')}</button>
+            </div>`).join('')
+          : '<p class="hint">No shortcuts yet — add a favourite book site below.</p>';
+        customBox.querySelectorAll('[data-custom-remove]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const linksNow = loadCustomLinks();
+            linksNow.splice(Number(btn.dataset.customRemove), 1);
+            saveCustomLinks(linksNow);
+            renderCustom();
+          });
+        });
+        customBox.querySelectorAll('[data-custom-open]').forEach(anchor => {
+          anchor.addEventListener('click', () => close('source'));
+        });
+      };
+      renderCustom();
+      bodyEl.querySelector('#customLinkForm')?.addEventListener('submit', event => {
+        event.preventDefault();
+        const nameInput = bodyEl.querySelector('#customLinkName');
+        const urlInput = bodyEl.querySelector('#customLinkUrl');
+        const errorBox = bodyEl.querySelector('#customLinkError');
+        const rawUrl = String(urlInput?.value || '').trim();
+        let parsed = null;
+        try { parsed = new URL(rawUrl); } catch {}
+        if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+          if (errorBox) { errorBox.hidden = false; errorBox.textContent = 'That does not look like a web link. Paste the full https:// address.'; }
+          return;
+        }
+        const links = loadCustomLinks();
+        if (links.some(link => link.url === parsed.href)) {
+          if (errorBox) { errorBox.hidden = false; errorBox.textContent = 'That link is already in your shortcuts.'; }
+          return;
+        }
+        links.push({
+          name: String(nameInput?.value || '').trim() || parsed.host,
+          url: parsed.href,
+          host: parsed.host,
+        });
+        saveCustomLinks(links);
+        if (nameInput) nameInput.value = '';
+        if (urlInput) urlInput.value = '';
+        if (errorBox) errorBox.hidden = true;
+        renderCustom();
+        toast('Shortcut added', 'ok');
+      });
       bodyEl.querySelector('[data-sources-discover]')?.addEventListener('click', () => {
         close('discover');
         openDiscover();

@@ -2299,6 +2299,13 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .show-more-row { text-align: center; margin: 16px 0 4px; }
 .deep-marks { margin-top: 22px; }
 .deep-marks .mark-row { cursor: pointer; }
+.link-progress { margin-top: 14px; }
+.link-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.link-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s var(--ease); }
+.link-status { display: block; margin-top: 6px; font-size: 11px; color: var(--ink-3); }
+.link-error { margin-top: 12px; font-size: 12px; line-height: 1.55; color: var(--accent); }
+.import-cancel { width: 28px; height: 28px; flex: none; }
+.import-cancel svg { width: 12px; height: 12px; }
 .dup-group { border: 1px solid var(--line); border-radius: 10px; padding: 8px; margin-bottom: 10px; display: grid; gap: 6px; }
 .dup-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .dup-text { display: flex; flex-direction: column; min-width: 0; }

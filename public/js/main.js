@@ -2,7 +2,7 @@
 
 import { db } from './db.js';
 import { applyPrefs, getPrefs } from './prefs.js';
-import { renderLibrary, importFiles, refreshImportQueue } from './library.js';
+import { renderLibrary, importFiles, refreshImportQueue, openAddLinkModal } from './library.js';
 import { renderMarks } from './bookmarks.js';
 import { renderSettings } from './settings.js';
 import { openReader, closeReader, restoreReadingSession } from './reader.js';
@@ -378,6 +378,17 @@ if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)
 window.addEventListener('offline', () => toast('Offline — using your downloaded library and voices.', 'info'));
 window.addEventListener('online', () => toast('Back online', 'ok'));
 
+/* Files opened/shared into the installed app (Chromium file handling). */
+if ('launchQueue' in window && window.launchQueue?.setConsumer) {
+  window.launchQueue.setConsumer(async params => {
+    const files = [];
+    for (const handle of params?.files || []) {
+      try { files.push(await handle.getFile()); } catch {}
+    }
+    if (files.length) importFiles(app, files);
+  });
+}
+
 async function resumePendingImports(app) {
   try {
     const pending = await db.listPendingImports();
@@ -404,6 +415,15 @@ async function boot() {
   try {
     await app.reload({ render: false });
     app.go('library');
+    // Shared into the app with a link (Web Share Target): offer to import it.
+    try {
+      const params = new URLSearchParams(location.search);
+      const sharedUrl = params.get('url') || (params.get('text') || '').trim();
+      if (sharedUrl.startsWith('http://') || sharedUrl.startsWith('https://')) {
+        history.replaceState(null, '', location.pathname);
+        setTimeout(() => openAddLinkModal(app, sharedUrl), 400);
+      }
+    } catch {}
     navigator.storage?.persist?.().catch?.(() => {});
     resumePendingImports(app);
     restoreReadingSession(app);

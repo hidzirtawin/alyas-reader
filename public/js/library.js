@@ -485,6 +485,7 @@ function emptyStateMarkup() {
           <button class="btn btn-primary" data-add>${icon('plus')} Add your files</button>
           <button class="btn" data-voice-generator>${icon('sparkles')} Use Voice-Generator</button>
           <button class="btn" data-free-books>${icon('book')} Free books</button>
+          <button class="btn" data-add-link>${icon('link')} Add from link</button>
           <button class="btn btn-quiet" data-demo-shortcuts>${icon('keyboard')} Shortcuts</button>
         </div>
         <div class="empty-formats">
@@ -576,6 +577,12 @@ function onLibraryClick(app, e) {
   }
   if (e.target.closest('[data-add-link]')) {
     openAddLinkModal(app);
+    return;
+  }
+  const cancelImport = e.target.closest('[data-cancel-import]');
+  if (cancelImport) {
+    const job = (app.imports || []).find(entry => entry.id === cancelImport.dataset.cancelImport);
+    if (job) job.cancelled = true;
     return;
   }
   if (e.target.closest('[data-duplicates]')) {
@@ -774,6 +781,144 @@ function openCollections(app, book) {
   };
 }
 
+/* ── Add from a link ───────────────────────────────────────────────── */
+
+function filenameFromUrl(url, disposition) {
+  const star = /filename\*=(?:UTF-8'')"?([^";]+)"?/i.exec(disposition || '');
+  if (star) { try { return decodeURIComponent(star[1]); } catch {} }
+  const plain = /filename="?([^";]+)"?/i.exec(disposition || '');
+  if (plain) return plain[1];
+  try {
+    const base = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '');
+    if (/\.[a-z0-9]+$/i.test(base)) return base;
+  } catch {}
+  return 'downloaded-book';
+}
+
+const MIME_EXTENSIONS = [
+  [/epub/i, '.epub'],
+  [/pdf/i, '.pdf'],
+  [/wordprocessingml|msword/i, '.docx'],
+  [/opendocument.*text/i, '.odt'],
+  [/rtf/i, '.rtf'],
+  [/html/i, '.html'],
+  [/fictionbook/i, '.fb2'],
+  [/plain/i, '.txt'],
+];
+
+export function openAddLinkModal(app, initialUrl = '') {
+  const body = document.createElement('div');
+  body.innerHTML = `
+    <div class="field">
+      <label for="addLinkUrl">Book file link (EPUB, PDF, TXT…)</label>
+      <input class="input" id="addLinkUrl" type="url" inputmode="url" placeholder="https://example.org/book.epub" value="${esc(initialUrl)}" autocomplete="off" spellcheck="false">
+    </div>
+    <p class="hint">The site must allow downloading from other websites. If it blocks that, use “Open link” to save the file in your browser, then add it with “Add files”.</p>
+    <div class="link-progress" hidden>
+      <div class="link-bar"><i></i></div>
+      <span class="link-status">Downloading…</span>
+    </div>
+    <p class="link-error" hidden></p>`;
+  const foot = document.createElement('div');
+  foot.innerHTML = `
+    <a class="btn" data-link-open href="#" target="_blank" rel="noopener noreferrer" hidden>Open link</a>
+    <span style="flex:1"></span>
+    <button type="button" class="btn" data-link-cancel>Cancel</button>
+    <button type="button" class="btn btn-primary" data-link-add>${icon('download')} Add book</button>`;
+
+  let controller = null;
+  const input = body.querySelector('#addLinkUrl');
+  const progressBox = body.querySelector('.link-progress');
+  const bar = body.querySelector('.link-bar i');
+  const status = body.querySelector('.link-status');
+  const errorBox = body.querySelector('.link-error');
+  const addBtn = foot.querySelector('[data-link-add]');
+  const cancelBtn = foot.querySelector('[data-link-cancel]');
+  const openLink = foot.querySelector('[data-link-open]');
+
+  const panel = modal({ eyebrow: 'Library', title: 'Add from a link', body, foot, onClose: () => controller?.abort() });
+
+  function showError(message, url) {
+    errorBox.hidden = false;
+    errorBox.textContent = message;
+    if (url) { openLink.hidden = false; openLink.href = url; }
+  }
+
+  async function start() {
+    const url = input.value.trim();
+    errorBox.hidden = true;
+    openLink.hidden = true;
+    let parsed;
+    try { parsed = new URL(url); } catch { showError('That does not look like a web link. Paste the full https:// address of the book file.'); return; }
+    if (!['http:', 'https:'].includes(parsed.protocol)) { showError('Only http(s) links can be added this way.'); return; }
+    controller = new AbortController();
+    progressBox.hidden = false;
+    bar.style.width = '0%';
+    status.textContent = 'Downloading…';
+    addBtn.disabled = true;
+    addBtn.textContent = 'Downloading…';
+    cancelBtn.textContent = 'Cancel download';
+    try {
+      const response = await fetch(parsed.href, { signal: controller.signal });
+      if (!response.ok) throw new Error(`The site answered ${response.status}. Check the link and try again.`);
+      const total = Number(response.headers.get('content-length')) || 0;
+      const type = response.headers.get('content-type') || '';
+      let blob;
+      if (response.body?.getReader) {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let received = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          received += value.byteLength;
+          bar.style.width = total ? `${Math.min(100, Math.round((received / total) * 100))}%` : '100%';
+          status.textContent = total
+            ? `Downloading… ${Math.round((received / total) * 100)}% (${(received / 1024 / 1024).toFixed(1)} MB)`
+            : `Downloading… ${(received / 1024 / 1024).toFixed(1)} MB`;
+        }
+        blob = new Blob(chunks, { type });
+      } else {
+        blob = await response.blob();
+      }
+      if (!blob.size) throw new Error('That link did not return a file.');
+      let filename = filenameFromUrl(parsed.href, response.headers.get('content-disposition') || '');
+      if (!/\.[a-z0-9]+$/i.test(filename)) {
+        const ext = MIME_EXTENSIONS.find(([pattern]) => pattern.test(type))?.[1];
+        if (ext) filename += ext;
+      }
+      const file = new File([blob], filename, { type: blob.type || type });
+      panel.close('added');
+      await importFiles(app, [file]);
+    } catch (err) {
+      progressBox.hidden = true;
+      if (err?.name === 'AbortError') {
+        showError('Download cancelled.');
+      } else if (err instanceof TypeError) {
+        showError('This site does not allow downloading from other websites (browser security). Open the link to save the file yourself, then use “Add files”.', parsed.href);
+      } else {
+        showError(err?.message || 'That link could not be downloaded.', parsed.href);
+      }
+    } finally {
+      controller = null;
+      addBtn.disabled = false;
+      addBtn.innerHTML = `${icon('download')} Add book`;
+      cancelBtn.textContent = 'Cancel';
+    }
+  }
+
+  addBtn.addEventListener('click', start);
+  cancelBtn.addEventListener('click', () => {
+    if (controller) controller.abort();
+    else panel.close('cancel');
+  });
+  input.addEventListener('keydown', event => { if (event.key === 'Enter') start(); });
+  setTimeout(() => { input.focus(); input.select(); }, 60);
+  if (initialUrl) setTimeout(() => start(), 350);
+  return panel;
+}
+
 /* ── Import ───────────────────────────────────────────────────────── */
 export function importQueueMarkup(app) {
   if (!app.imports?.length) return '';
@@ -788,10 +933,12 @@ function importRowMarkup(job) {
       : job.status === 'error'
         ? `<span class="err">${icon('info')}</span>`
         : `<span class="dim">${icon('file')}</span>`;
+  const cancellable = job.status === 'pending' || job.status === 'working';
   return `<div class="import-row" data-import="${job.id}">
     ${iconMarkup}
     <span class="name">${esc(job.file.name)}</span>
     <span class="${job.status === 'error' ? 'err' : 'muted'}" style="font-size:11px">${esc(job.message || '')}</span>
+    ${cancellable ? `<button type="button" class="icon-btn import-cancel" data-cancel-import="${esc(job.id)}" aria-label="Cancel import">${icon('x')}</button>` : ''}
   </div>`;
 }
 
@@ -836,6 +983,13 @@ export async function importFiles(app, fileList, pendingIds = []) {
 
   for (const job of jobs) {
     const file = job.file;
+    if (job.cancelled) {
+      job.status = 'error';
+      job.message = 'Cancelled';
+      if (job.pendingId) { try { await db.deletePendingImport(job.pendingId); } catch {} }
+      refreshImportQueue(app);
+      continue;
+    }
     try {
       if (file.size > 400 * 1024 * 1024) throw new Error('File is larger than 400 MB.');
       if (!detectFormat(file)) throw new Error(unsupportedMessage(file));

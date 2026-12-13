@@ -1,15 +1,18 @@
-/* Offline dictionary: Webster's Unabridged 1913 (public domain).
-   The gzipped dataset ships with the app, so lookups work without a network.
-   Source: github.com/matthewreagan/WebstersEnglishDictionary */
+/* Built-in dictionary: Princeton WordNet 3.1 definitions (free with
+   attribution) in a compact bundled dataset, so the common words work
+   offline with short modern meanings. Words the built-in set does not
+   cover fall back to the simple online dictionary at dictionaryapi.dev,
+   then to spelling suggestions and Wiktionary. */
 
 import { modal } from './ui.js';
 import { esc, icon } from './util.js';
 import { baseLanguage, languageName } from './language.js';
 
-const SOURCE = new URL('../vendor/dictionary/webster.json.gz', import.meta.url);
+const SOURCE = new URL('../vendor/dictionary/wordnet.json.gz', import.meta.url);
 const DB_NAME = 'alya-dictionary';
 const DB_VERSION = 1;
-const KEY = 'webster-gz';
+const KEY = 'wordnet3-gz';
+const ONLINE_API = 'https://api.dictionaryapi.dev/api/v2/entries/en/';
 
 let memory = null;
 let loadPromise = null;
@@ -37,6 +40,18 @@ async function readCached() {
       req.onerror = () => resolve(null);
     });
   } catch { return null; }
+}
+
+async function deleteCached(key) {
+  try {
+    const db = await openDb();
+    await new Promise(resolve => {
+      const tx = db.transaction('files', 'readwrite');
+      tx.objectStore('files').delete(key);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch {}
 }
 
 async function writeCached(blob) {
@@ -92,6 +107,7 @@ async function loadDictionary(onProgress) {
     const stream = blob.stream().pipeThrough(new DecompressionStream('gzip'));
     const text = await new Response(stream).text();
     memory = JSON.parse(text);
+    deleteCached('webster-gz').catch(() => {}); // retire the old 1913 dataset cache
     return memory;
   })().catch(err => {
     loadPromise = null;
@@ -105,8 +121,15 @@ function cleanWord(input) {
   return match ? match[0].replace(/’/g, "'").toLowerCase() : '';
 }
 
+const IRREGULAR = {
+  children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth',
+  geese: 'goose', mice: 'mouse', people: 'person', went: 'go', ran: 'run',
+  better: 'good', best: 'good', lives: 'life',
+};
+
 function variants(word) {
   const out = [word];
+  if (IRREGULAR[word]) out.push(IRREGULAR[word]);
   const rules = [
     [/’s$|'s$/, ''],
     [/ies$/, 'y'],
@@ -130,7 +153,46 @@ function variants(word) {
 
 function findEntry(dict, word) {
   for (const candidate of variants(word)) {
-    if (dict[candidate]) return { key: candidate, definition: dict[candidate] };
+    const senses = dict[candidate];
+    if (Array.isArray(senses) && senses.length) return { key: candidate, senses };
+  }
+  return null;
+}
+
+function sensesHtml(senses, phonetic = '') {
+  const groups = [];
+  for (const [pos, gloss] of senses) {
+    const group = groups.find(g => g.pos === pos);
+    if (group) group.items.push(gloss);
+    else groups.push({ pos, items: [gloss] });
+  }
+  return `${phonetic ? `<p class="dict-phonetic">${esc(phonetic)}</p>` : ''}`
+    + groups.map(group => `
+      <div class="dict-pos">${esc(group.pos)}</div>
+      <ol class="dict-defs">${group.items.map(gloss => `<li>${esc(gloss)}</li>`).join('')}</ol>`).join('');
+}
+
+async function lookupOnline(word) {
+  const candidates = [...new Set([word, ...variants(word)])].slice(0, 3);
+  for (const candidate of candidates) {
+    try {
+      const response = await fetch(`${ONLINE_API}${encodeURIComponent(candidate)}`, { signal: AbortSignal.timeout?.(8000) });
+      if (!response.ok) continue;
+      const data = await response.json();
+      const entry = Array.isArray(data) ? data[0] : null;
+      if (!entry) continue;
+      const senses = [];
+      for (const meaning of entry.meanings || []) {
+        for (const def of (meaning.definitions || []).slice(0, 3)) {
+          if (def.definition) senses.push([meaning.partOfSpeech || '', def.definition]);
+        }
+      }
+      if (!senses.length) continue;
+      const phonetic = entry.phonetic || entry.phonetics?.find(p => p.text)?.text || '';
+      return { key: candidate, senses, phonetic };
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -142,13 +204,6 @@ function suggestions(dict, word) {
     if (out.length >= 8) break;
   }
   return out;
-}
-
-function definitionHtml(text) {
-  return esc(text)
-    .split(/\n{2,}/)
-    .map(part => `<p>${part.replace(/\n/g, '<br>')}</p>`)
-    .join('');
 }
 
 export function openDictionary(rawWord, language = 'en') {
@@ -166,13 +221,13 @@ export function openDictionary(rawWord, language = 'en') {
       <div class="spinner" style="border-color:var(--line);border-top-color:var(--accent)"></div>
       <div id="dictStatus">Looking up “${esc(word)}”…</div>
       <div class="dict-track" id="dictTrack" hidden><i id="dictFill"></i></div>
-      <div class="dict-hint">The dictionary is stored on your device — no network needed after the first load.</div>
+      <div class="dict-hint">Simple modern meanings, stored on your device — no network needed.</div>
     </div>`;
 
   const m = modal({
     eyebrow: 'Dictionary',
     title: word,
-    subtitle: 'Webster’s Unabridged 1913 · public domain',
+    subtitle: 'WordNet · Princeton University',
     body,
     foot: `<div style="display:flex;gap:8px;flex-wrap:wrap;width:100%">
       <a class="btn btn-sm" href="${wiktionary}" target="_blank" rel="noopener noreferrer">${icon('arrow-right')} Wiktionary${lang === 'en' ? '' : ` (${esc(languageName(lang))})`}</a>
@@ -192,27 +247,41 @@ export function openDictionary(rawWord, language = 'en') {
     if (status) status.textContent = pct ? `Loading dictionary · ${pct}%` : 'Loading dictionary…';
     if (track) track.hidden = false;
     if (fill) fill.style.width = `${pct}%`;
-  }).then(dict => {
+  }).then(async dict => {
     if (currentModal !== m) return;
     const hit = findEntry(dict, word);
     if (hit) {
-      body.innerHTML = `<div class="dict-entry">${definitionHtml(hit.definition)}</div>
-        <div class="dict-source">Webster’s 1913 · headword “${esc(hit.key)}”${lang === 'en' ? '' : ` · English definition for a ${esc(languageName(lang))} book`}</div>`;
+      body.innerHTML = `<div class="dict-entry">${sensesHtml(hit.senses)}</div>
+        <div class="dict-source">WordNet 3.1 · Princeton University · headword “${esc(hit.key)}”${lang === 'en' ? '' : ` · English meaning for a ${esc(languageName(lang))} book`}</div>`;
+      return;
+    }
+    if (status) status.textContent = `Looking up “${word}” online…`;
+    const online = lang === 'en' ? await lookupOnline(word).catch(() => null) : null;
+    if (currentModal !== m) return;
+    if (online) {
+      body.innerHTML = `<div class="dict-entry">${sensesHtml(online.senses, online.phonetic)}</div>
+        <div class="dict-source">Shared online dictionary · headword “${esc(online.key)}”</div>`;
       return;
     }
     const near = suggestions(dict, word);
     body.innerHTML = `
-      <p class="dict-none">No Webster’s 1913 entry for <strong>${esc(word)}</strong>.</p>
+      <p class="dict-none">No entry for <strong>${esc(word)}</strong> in the built-in dictionary${lang === 'en' ? ' or online' : ''}.</p>
       ${near.length ? `<div class="dict-suggest-label">Did you mean</div>
         <div class="dict-suggest">${near.map(s => `<button type="button" data-dict-word="${esc(s)}">${esc(s)}</button>`).join('')}</div>` : ''}
-      <p class="dict-hint">Try the Merriam-Webster link below for a modern definition.</p>`;
+      <p class="dict-hint">Try Wiktionary below for this word.</p>`;
     body.querySelectorAll('[data-dict-word]').forEach(btn => {
       btn.addEventListener('click', () => openDictionary(btn.dataset.dictWord, lang));
     });
-  }).catch(err => {
-    if (currentModal !== m) return;
+  }).catch(async err => {
     console.warn('Dictionary load failed', err);
-    body.innerHTML = `<p class="dict-none">The offline dictionary could not be opened.</p>
-      <p class="dict-hint">Use the Merriam-Webster link below to look up “${esc(word)}”.</p>`;
+    const online = lang === 'en' ? await lookupOnline(word).catch(() => null) : null;
+    if (currentModal !== m) return;
+    if (online) {
+      body.innerHTML = `<div class="dict-entry">${sensesHtml(online.senses, online.phonetic)}</div>
+        <div class="dict-source">Shared online dictionary · headword “${esc(online.key)}”</div>`;
+      return;
+    }
+    body.innerHTML = `<p class="dict-none">The dictionary could not be opened.</p>
+      <p class="dict-hint">Use the Wiktionary link below to look up “${esc(word)}”.</p>`;
   });
 }

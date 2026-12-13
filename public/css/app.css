@@ -1863,6 +1863,16 @@ kbd { font-family: var(--font-ui); font-size: 10px; font-weight: 600; min-width:
 .dict-entry p { margin: 0 0 .85em; font-size: 13px; line-height: 1.7; color: var(--ink-2); }
 .dict-entry p:first-child { color: var(--ink); }
 .dict-entry p:last-child { margin-bottom: 0; }
+.dict-phonetic { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dict-pos {
+  margin: 12px 0 4px; font-size: 10px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--accent);
+}
+.dict-pos:first-child { margin-top: 0; }
+.dict-phonetic + .dict-pos { margin-top: 8px; }
+.dict-defs { margin: 0; padding-left: 20px; display: grid; gap: 5px; }
+.dict-defs li { font-size: 13px; line-height: 1.6; color: var(--ink-2); }
+.dict-defs li::marker { color: var(--ink-3); }
 .dict-source { margin-top: 16px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 10px; color: var(--ink-3); }
 .dict-none { font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
 .dict-suggest-label { font-size: 10px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); margin: 4px 0 7px; }

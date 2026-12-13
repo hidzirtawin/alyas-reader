@@ -41,6 +41,7 @@ const LANGS = {
   pt: 'Portuguese', ru: 'Russian', la: 'Latin', el: 'Greek', nl: 'Dutch',
   sv: 'Swedish', da: 'Danish', fi: 'Finnish', hu: 'Hungarian', zh: 'Chinese',
   ja: 'Japanese', ko: 'Korean', ar: 'Arabic', he: 'Hebrew', pl: 'Polish',
+  ms: 'Malay', id: 'Indonesian', ta: 'Tamil', hi: 'Hindi', th: 'Thai',
 };
 
 const state = {
@@ -52,9 +53,9 @@ const state = {
     detail: null, busy: false, detailError: '',
   },
   audio: {
-    q: '', page: 1, rows: AUDIO_ROWS,
+    q: '', lang: 'en', page: 1, rows: AUDIO_ROWS,
     results: [], count: 0, pages: 1,
-    loading: false, error: '', token: 0, searched: false,
+    loading: false, error: '', token: 0, searched: false, autoBroadened: false,
   },
   added: new Set(),
   cache: new Map(),
@@ -250,6 +251,7 @@ const ARCHIVE_LANGS = {
   sv: ['swe', 'sv'], da: ['dan', 'da'], fi: ['fin', 'fi'], hu: ['hun', 'hu'],
   zh: ['chi', 'zho', 'zh'], ja: ['jpn', 'ja'], ko: ['kor', 'ko'],
   ar: ['ara', 'ar'], he: ['heb', 'he'], pl: ['pol', 'pl'],
+  ms: ['may', 'ms'], id: ['ind', 'id'], ta: ['tam', 'ta'], hi: ['hin', 'hi'], th: ['tha', 'th'],
 };
 
 function archiveEbookQuery(e) {
@@ -374,18 +376,21 @@ async function searchEbooks({ page = null, force = false, auto = false } = {}) {
 
 /* ── archive.org catalog ─────────────────────────────────────────── */
 
-async function searchAudio({ page = null } = {}) {
+async function searchAudio({ page = null, auto = false } = {}) {
   const a = state.audio;
   const token = ++a.token;
   if (page != null) a.page = page;
+  if (!auto) a.autoBroadened = false;
   a.loading = true;
   a.error = '';
   render();
 
   const q = a.q.trim();
-  const query = q
+  const langCodes = ARCHIVE_LANGS[a.lang];
+  const langClause = langCodes ? ` AND language:(${langCodes.join(' OR ')})` : '';
+  const query = (q
     ? `collection:librivoxaudio AND (title:(${lucene(q)}) OR creator:(${lucene(q)}))`
-    : 'collection:librivoxaudio';
+    : 'collection:librivoxaudio') + langClause;
 
   const params = new URLSearchParams();
   params.set('q', query);
@@ -401,6 +406,11 @@ async function searchAudio({ page = null } = {}) {
     a.results = Array.isArray(data?.response?.docs) ? data.response.docs : [];
     a.count = Number(data?.response?.numFound) || 0;
     a.pages = Math.max(1, Math.ceil(a.count / a.rows));
+    if (!auto && a.lang && q && a.count === 0) {
+      a.lang = '';
+      a.autoBroadened = true;
+      return searchAudio({ page: 1, auto: true });
+    }
   } catch (err) {
     if (token !== a.token) return;
     a.results = [];
@@ -711,8 +721,11 @@ function ebookTools() {
     <div class="dc-chips">
       ${TOPICS.map(([value, label]) => `<button type="button" class="dc-chip${e.topic === value ? ' is-active' : ''}" data-dc-topic="${value}">${label}</button>`).join('')}
       <span class="dc-chip-gap"></span>
-      <button type="button" class="dc-chip${e.lang === 'en' ? ' is-active' : ''}" data-dc-lang="en">English</button>
-      <button type="button" class="dc-chip${e.lang ? '' : ' is-active'}" data-dc-lang="">Any language</button>
+      <label class="dc-lang-label"><select class="select dc-lang-select" id="dcLang" aria-label="Book language">
+        <option value="en"${e.lang === 'en' ? ' selected' : ''}>English</option>
+        <option value=""${e.lang ? '' : ' selected'}>Any language</option>
+        ${Object.entries(LANGS).filter(([code]) => code !== 'en').map(([code, label]) => `<option value="${code}"${e.lang === code ? ' selected' : ''}>${esc(label)}</option>`).join('')}
+      </select></label>
     </div>
     <p class="dc-note">${icon('shield')} Searches go to the book catalogue. Books you add are downloaded from archive.org and saved only on this device.</p>`;
 }
@@ -819,6 +832,9 @@ function audioTools() {
       </label>
       <button class="btn btn-primary" type="submit">Search</button>
     </form>
+    <div class="dc-chips" role="group" aria-label="Recording language">
+      ${[['en', 'English'], ['', 'Any language'], ['es', 'Spanish'], ['fr', 'French'], ['de', 'German'], ['it', 'Italian'], ['pt', 'Portuguese'], ['zh', 'Chinese'], ['ja', 'Japanese']].map(([value, label]) => `<button type="button" class="dc-chip${a.lang === value ? ' is-active' : ''}" data-dc-alang="${value}" aria-pressed="${a.lang === value}">${label}</button>`).join('')}
+    </div>
     <p class="dc-note">${icon('shield')} Searches go to archive.org. Recordings are volunteer-read and stream from archive.org.</p>`;
 }
 
@@ -831,6 +847,7 @@ function audioMain() {
     return ebookEmpty(a.q ? `No LibriVox recording matched “${a.q}”.` : 'No recordings found.');
   }
   return `
+    ${a.autoBroadened ? `<p class="dc-note">${icon('info')} No matches in the selected language — showing all languages.</p>` : ''}
     <p class="dc-count">${countLabel(a.count)} recording${a.count === 1 ? '' : 's'}${a.q ? ` for “${esc(a.q)}”` : ' · most downloaded first'}</p>
     <div class="dc-audio-list">
       ${a.results.map(item => {
@@ -895,12 +912,16 @@ function render() {
       searchEbooks();
     });
   });
-  refs.tools.querySelectorAll('[data-dc-lang]').forEach(chip => {
+  refs.tools.querySelector('#dcLang')?.addEventListener('change', event => {
+    state.ebook.lang = event.target.value;
+    state.ebook.page = 1;
+    state.ebook.detail = null;
+    searchEbooks();
+  });
+  refs.tools.querySelectorAll('[data-dc-alang]').forEach(chip => {
     chip.addEventListener('click', () => {
-      state.ebook.lang = chip.dataset.dcLang;
-      state.ebook.page = 1;
-      state.ebook.detail = null;
-      searchEbooks();
+      state.audio.lang = chip.dataset.dcAlang;
+      searchAudio({ page: 1 });
     });
   });
   refs.main.querySelectorAll('img').forEach(img => {

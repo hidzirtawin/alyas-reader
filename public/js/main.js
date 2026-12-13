@@ -1,7 +1,8 @@
 /* Alya’s Reader — application shell. */
 
 import { db } from './db.js';
-import { applyPrefs, getPrefs } from './prefs.js';
+import { applyPrefs, getPrefs, onPrefs } from './prefs.js';
+import { applyI18n } from './i18n.js';
 import { renderLibrary, importFiles, refreshImportQueue, openAddLinkModal } from './library.js';
 import { renderMarks } from './bookmarks.js';
 import { renderSettings } from './settings.js';
@@ -265,6 +266,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('focus', checkForUpdateSoon);
+onPrefs(() => applyI18n());
 
 /* ── Private reading insights (local daily totals only) ──────────── */
 let lastInsightAt = Date.now();
@@ -414,6 +416,7 @@ async function boot() {
 
   try {
     await app.reload({ render: false });
+    applyI18n();
     app.go('library');
     // Shared into the app with a link (Web Share Target): offer to import it.
     try {

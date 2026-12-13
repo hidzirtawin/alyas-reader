@@ -5,6 +5,7 @@ import { detectFormat, unsupportedMessage, probeFile } from './renderers.js';
 import { getPrefs, savePrefs } from './prefs.js';
 import { openBookDetails } from './details.js';
 import { openLibrivox, getContinueListening, clearContinueListening, resumeLibrivoxRecording } from './librivox.js';
+import { t } from './i18n.js';
 import {
   toast, modal, contextMenu, confirmDialog, coverBox, coverHTML, formatLabel,
 } from './ui.js';
@@ -59,7 +60,7 @@ export function renderLibrary(app) {
       ? `<div class="book-list">${visibleBooks.map((b, i) => listRowMarkup(app, b, i)).join('')}</div>`
       : `<div class="book-grid">${visibleBooks.map((b, i) => cardMarkup(app, b, i)).join('')}${query || statusFiltered.length > renderLimit ? '' : addTileMarkup()}</div>`)
       + (statusFiltered.length > renderLimit
-        ? `<div class="show-more-row"><button class="btn" type="button" data-show-more>Show more (${statusFiltered.length - renderLimit} remaining)</button></div>`
+        ? `<div class="show-more-row"><button class="btn" type="button" data-show-more>${t('library.showMore', 'Show more ({count} remaining)', { count: statusFiltered.length - renderLimit })}</button></div>`
         : '')
     : `<div class="no-results">${icon('search')}<h3>${statusFilter === 'finished' ? 'Nothing finished here yet' : statusFilter !== 'all' ? 'No books in this view' : activeCollection ? 'This collection is empty' : 'No books match that search'}</h3><p>${statusFilter !== 'all' ? 'Try another filter above.' : activeCollection ? 'Add books to it from the book menu.' : 'Try a different title, author or note.'}</p></div>`;
   const collectionBar = collections.length ? `<div class="collection-bar">
@@ -76,7 +77,7 @@ export function renderLibrary(app) {
     finished: filtered.filter(b => isFinishedBook(b, app.progress.get(b.id))).length,
   };
   const statusBar = `<div class="collection-bar status-bar" role="group" aria-label="Reading status filter">
-    ${[['all', 'All'], ['unread', 'Unread'], ['progress', 'In progress'], ['finished', 'Finished']].map(([value, label]) => `
+    ${[['all', t('library.allBooks', 'All')], ['unread', t('library.unread', 'Unread')], ['progress', t('library.inProgress', 'In progress')], ['finished', t('library.finished', 'Finished')]].map(([value, label]) => `
       <button type="button" class="collection-chip${statusFilter === value ? ' is-active' : ''}" data-status-filter="${value}" aria-pressed="${statusFilter === value}">${label} <span>${counts[value]}</span></button>`).join('')}
   </div>`;
   const bulkBar = app.selectionMode ? `<div class="bulk-bar" role="region" aria-label="Selected books">
@@ -85,7 +86,7 @@ export function renderLibrary(app) {
     <button type="button" class="btn btn-sm" data-bulk-backup>${icon('download')} Backup</button>
     <button type="button" class="btn btn-sm btn-danger" data-bulk-delete>Delete</button>
     <span class="spacer"></span>
-    <button type="button" class="btn btn-sm" data-select-toggle>Done</button>
+    <button type="button" class="btn btn-sm" data-select-toggle>${t('library.done', 'Done')}</button>
   </div>` : '';
   const marksSection = query ? deepMarksMarkup(app, query) : '';
 
@@ -98,25 +99,25 @@ export function renderLibrary(app) {
     ${collectionBar}
     ${statusBar}
     <div class="section-head">
-      <h2>${query ? 'Search results' : (activeCollection || 'All books')}</h2>
+      <h2>${query ? t('library.searchResults', 'Search results') : (activeCollection || t('library.allBooks', 'All books'))}</h2>
       <span class="count">${statusFilter === 'all' ? filtered.length : statusFiltered.length}${query ? ` of ${inCollection.length}` : ''}</span>
       <span class="spacer"></span>
-      <button class="btn btn-sm" type="button" data-add-link title="Add a book from a web link">${icon('link')} Link</button>
-      <button class="btn btn-sm" type="button" data-duplicates title="Find likely duplicate books">${icon('copy')} Duplicates</button>
-      ${app.selectionMode ? '' : `<button class="btn btn-sm" type="button" data-select-toggle>Select</button>`}
+      <button class="btn btn-sm" type="button" data-add-link title="Add a book from a web link">${icon('link')} ${t('library.link', 'Link')}</button>
+      <button class="btn btn-sm" type="button" data-duplicates title="Find likely duplicate books">${icon('copy')} ${t('library.duplicates', 'Duplicates')}</button>
+      ${app.selectionMode ? '' : `<button class="btn btn-sm" type="button" data-select-toggle>${t('library.select', 'Select')}</button>`}
       <button class="btn btn-sm" type="button" data-view-toggle aria-label="${listView ? 'Grid view' : 'List view'}" title="${listView ? 'Grid view' : 'List view'}">${icon(listView ? 'book' : 'list')}</button>
-      <button class="btn btn-sm" data-discover>${icon('search')} Discover</button>
+      <button class="btn btn-sm" data-discover>${icon('search')} ${t('library.discover', 'Discover')}</button>
       <button class="btn btn-sm" data-voice-generator>${icon('sparkles')} Voice-Generator</button>
       ${query ? '' : `<label class="sort-wrap">
         <select id="librarySort" aria-label="Sort library">
-          <option value="recent"${prefs.librarySort === 'recent' ? ' selected' : ''}>Recently read</option>
-          <option value="added"${prefs.librarySort === 'added' ? ' selected' : ''}>Recently added</option>
-          <option value="title"${prefs.librarySort === 'title' ? ' selected' : ''}>Title A–Z</option>
-          <option value="author"${prefs.librarySort === 'author' ? ' selected' : ''}>Author A–Z</option>
-          <option value="progress"${prefs.librarySort === 'progress' ? ' selected' : ''}>Progress</option>
-          <option value="size"${prefs.librarySort === 'size' ? ' selected' : ''}>Size</option>
-          <option value="format"${prefs.librarySort === 'format' ? ' selected' : ''}>Format</option>
-          <option value="language"${prefs.librarySort === 'language' ? ' selected' : ''}>Language</option>
+          <option value="recent"${prefs.librarySort === 'recent' ? ' selected' : ''}>${t('sort.recent', 'Recently read')}</option>
+          <option value="added"${prefs.librarySort === 'added' ? ' selected' : ''}>${t('sort.added', 'Recently added')}</option>
+          <option value="title"${prefs.librarySort === 'title' ? ' selected' : ''}>${t('sort.title', 'Title A–Z')}</option>
+          <option value="author"${prefs.librarySort === 'author' ? ' selected' : ''}>${t('sort.author', 'Author A–Z')}</option>
+          <option value="progress"${prefs.librarySort === 'progress' ? ' selected' : ''}>${t('sort.progress', 'Progress')}</option>
+          <option value="size"${prefs.librarySort === 'size' ? ' selected' : ''}>${t('sort.size', 'Size')}</option>
+          <option value="format"${prefs.librarySort === 'format' ? ' selected' : ''}>${t('sort.format', 'Format')}</option>
+          <option value="language"${prefs.librarySort === 'language' ? ' selected' : ''}>${t('sort.language', 'Language')}</option>
         </select>${icon('chevron-down')}
       </label>`}
     </div>
@@ -242,7 +243,7 @@ function continueShelfMarkup() {
   try { entries = getContinueListening(6); } catch { return ''; }
   if (!entries.length) return '';
   return `<section class="continue-shelf" aria-label="Continue listening">
-    <div class="continue-head"><h3>${icon('headphones')} Continue listening</h3></div>
+    <div class="continue-head"><h3>${icon('headphones')} ${t('continue.title', 'Continue listening')}</h3></div>
     <div class="continue-row">
       ${entries.map(entry => {
         const where = entry.sectionTitle || `Section ${entry.index + 1}`;
@@ -291,7 +292,7 @@ function heroMarkup(app, { book, progress }) {
 function bookStatusSub(book, progress) {
   const percent = progress ? clamp(progress.percent || 0, 0, 100) : 0;
   const finished = isFinishedBook(book, progress);
-  return `${formatLabel(book.format)} <span class="dot"></span> ${finished ? 'Finished' : percent > 0 ? `${Math.round(percent)}%` : 'New'}`;
+  return `${formatLabel(book.format)} <span class="dot"></span> ${finished ? t('status.finished', 'Finished') : percent > 0 ? `${Math.round(percent)}%` : t('status.new', 'New')}`;
 }
 
 function cardMarkup(app, book, i) {
@@ -483,11 +484,11 @@ function emptyStateMarkup() {
         <div class="eyebrow">Your private reading room</div>
         <p>Read any EPUB, PDF, Word, ODT, RTF, HTML, FB2, Markdown or text file in a calm, private place. Listen with free offline Piper voices, or stream a LibriVox human recording. Voice-Generator is available as an optional outside tool.</p>
         <div class="empty-actions">
-          <button class="btn btn-primary" data-add>${icon('plus')} Add your files</button>
+          <button class="btn btn-primary" data-add>${icon('plus')} ${t('hero.addFiles', 'Add your files')}</button>
           <button class="btn" data-voice-generator>${icon('sparkles')} Use Voice-Generator</button>
-          <button class="btn" data-free-books>${icon('book')} Free books</button>
-          <button class="btn" data-add-link>${icon('link')} Add from link</button>
-          <button class="btn btn-quiet" data-demo-shortcuts>${icon('keyboard')} Shortcuts</button>
+          <button class="btn" data-free-books>${icon('book')} ${t('hero.freeBooks', 'Free books')}</button>
+          <button class="btn" data-add-link>${icon('link')} ${t('library.link', 'Add from link')}</button>
+          <button class="btn btn-quiet" data-demo-shortcuts>${icon('keyboard')} ${t('hero.shortcuts', 'Shortcuts')}</button>
         </div>
         <div class="empty-formats">
           ${['EPUB', 'PDF', 'DOCX', 'ODT', 'RTF', 'HTML', 'FB2', 'TXT', 'MD'].map(f => `<span class="format-pill">${icon('file')}${f}</span>`).join('')}

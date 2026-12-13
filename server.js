@@ -55,7 +55,7 @@ const SECURITY_HEADERS = {
     // Voice models and voice tensors are fetched once from Hugging Face;
     // LibriVox search and catalogue lookups go to archive.org, and the ebook
     // catalogue's metadata comes from Gutendex.
-    "connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://archive.org https://*.archive.org https://gutendex.com https://standardebooks.org https://api.dictionaryapi.dev",
+    "connect-src 'self' blob: data: https://huggingface.co https://*.huggingface.co https://*.hf.co https://archive.org https://*.archive.org https://gutendex.com https://standardebooks.org https://api.dictionaryapi.dev https://en.wiktionary.org",
     "frame-src https://voice-generator.com",
     "object-src 'none'",
     "base-uri 'none'",

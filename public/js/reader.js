@@ -685,10 +685,18 @@ function wireEvents(state) {
     let match;
     while ((match = wordRe.exec(text))) {
       if (offset >= match.index && offset <= match.index + match[0].length) {
+        let startIdx = match.index;
+        let endIdx = match.index + match[0].length;
+        // Scriptio continua (Chinese/Japanese): the regex run is a whole
+        // clause — narrow it to a few characters around the press point.
+        if (match[0].length > 12) {
+          startIdx = Math.max(match.index, Math.min(offset - 2, endIdx - 4));
+          endIdx = startIdx + 4;
+        }
         const range = document.createRange();
-        range.setStart(node, match.index);
-        range.setEnd(node, match.index + match[0].length);
-        return { range, text: match[0] };
+        range.setStart(node, startIdx);
+        range.setEnd(node, endIdx);
+        return { range, text: text.slice(startIdx, endIdx) };
       }
       if (match.index > offset) break;
     }

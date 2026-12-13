@@ -68,6 +68,7 @@ const STOPWORDS = {
   ro: ['și', 'în', 'de', 'la', 'a', 'cu', 'pe', 'care', 'un', 'o', 'din', 'este', 'sau', 'pentru', 'nu', 'se', 'mai', 'ca'],
   hu: ['a', 'az', 'és', 'hogy', 'nem', 'is', 'egy', 'van', 'mint', 'meg', 'csak', 'már', 'el', 'ki', 'be', 'fel', 'le', 'volt'],
   id: ['yang', 'dan', 'di', 'itu', 'dengan', 'untuk', 'tidak', 'ini', 'dari', 'dalam', 'akan', 'pada', 'juga', 'saya', 'ke', 'ada'],
+  ms: ['yang', 'dan', 'di', 'itu', 'dengan', 'untuk', 'tidak', 'ini', 'dari', 'dalam', 'akan', 'pada', 'juga', 'saya', 'ke', 'ada', 'adalah', 'telah', 'oleh', 'kerana', 'ialah', 'sangat', 'mahukan'],
   vi: ['và', 'của', 'là', 'có', 'trong', 'không', 'được', 'cho', 'một', 'người', 'với', 'này', 'đã', 'khi', 'những', 'ra', 'để'],
 };
 

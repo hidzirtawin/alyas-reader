@@ -117,8 +117,12 @@ async function loadDictionary(onProgress) {
 }
 
 function cleanWord(input) {
-  const match = String(input || '').match(/[A-Za-z][A-Za-z'’-]*/);
-  return match ? match[0].replace(/’/g, "'").toLowerCase() : '';
+  const s = String(input || '').trim();
+  const match = s.match(/[A-Za-z][A-Za-z'’-]*/);
+  if (match) return match[0].replace(/’/g, "'").toLowerCase();
+  // Non-Latin scripts (Chinese, Japanese, Korean, Arabic…): first token.
+  const token = s.replace(/[^\p{L}\p{N}'’·-]+/gu, ' ').trim().split(/\s+/)[0] || '';
+  return token.toLowerCase();
 }
 
 const IRREGULAR = {
@@ -206,6 +210,51 @@ function suggestions(dict, word) {
   return out;
 }
 
+/* English glosses for foreign-language words live in the matching
+   language section of English Wiktionary. Extract that section and
+   keep only the definition lines under part-of-speech headings. */
+async function lookupWiktionarySection(word, lang) {
+  try {
+    const params = new URLSearchParams({
+      action: 'query', prop: 'extracts', explaintext: '1', exsectionformat: 'plain',
+      titles: word, format: 'json', formatversion: '2', origin: '*',
+    });
+    const response = await fetch(`https://en.wiktionary.org/w/api.php?${params}`, { signal: AbortSignal.timeout?.(10000) });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const extract = data?.query?.pages?.[0]?.extract || '';
+    if (!extract) return null;
+    const langName = languageName(lang);
+    const lines = extract.split('\n').map(line => line.trim()).filter(Boolean);
+    const headings = [langName, ...(lang === 'ms' ? ['Brunei Malay', 'Indonesian'] : []), ...(lang === 'id' ? ['Indonesian'] : [])];
+    let start = -1;
+    for (const heading of headings) {
+      start = lines.findIndex(line => line === heading || line.startsWith(`${heading} `));
+      if (start >= 0) break;
+    }
+    if (start < 0) return null;
+    const POS = new Set(['Noun', 'Verb', 'Adjective', 'Adverb', 'Pronoun', 'Proper noun', 'Interjection', 'Particle', 'Conjunction', 'Preposition', 'Determiner', 'Numeral', 'Phrase', 'Proverb']);
+    const senses = [];
+    let pos = '';
+    for (let i = start + 1; i < lines.length; i++) {
+      const line = lines[i];
+      if (POS.has(line)) { pos = line.toLowerCase(); continue; }
+      if (/^(Etymology|Pronunciation)/.test(line)) continue;
+      if (/^(Synonyms|Antonyms|Derived terms|Related terms|See also|References|Further reading|Anagrams|Translations)/.test(line)) break;
+      if (!pos || line.length < 3) continue;
+      const lowerLine = line.toLowerCase();
+      const lowerWord = word.toLowerCase();
+      if (lowerLine === lowerWord || lowerLine.startsWith(`${lowerWord} (`) || lowerLine.startsWith(`${lowerWord}(`)) continue;
+      if (line.startsWith('(') || line.startsWith('IPA')) continue;
+      senses.push([pos, line]);
+      if (senses.length >= 6) break;
+    }
+    return senses.length ? { key: word, senses, phonetic: '' } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function openDictionary(rawWord, language = 'en') {
   const word = cleanWord(rawWord);
   if (!word) return;
@@ -240,6 +289,21 @@ export function openDictionary(rawWord, language = 'en') {
   const status = body.querySelector('#dictStatus');
   const track = body.querySelector('#dictTrack');
   const fill = body.querySelector('#dictFill');
+
+  if (lang !== 'en') {
+    (async () => {
+      const hit = await lookupWiktionarySection(word, lang);
+      if (currentModal !== m) return;
+      if (hit) {
+        body.innerHTML = `<div class="dict-entry">${sensesHtml(hit.senses, hit.phonetic)}</div>
+          <div class="dict-source">English Wiktionary · ${esc(languageName(lang))} section</div>`;
+      } else {
+        body.innerHTML = `<p class="dict-none">No simple English gloss found for <strong>${esc(word)}</strong> in the ${esc(languageName(lang))} section.</p>
+          <p class="dict-hint">Open ${esc(languageName(lang))} Wiktionary below for the full entry.</p>`;
+      }
+    })();
+    return;
+  }
 
   loadDictionary((loaded, total) => {
     if (currentModal !== m) return;

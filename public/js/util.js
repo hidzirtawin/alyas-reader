@@ -228,7 +228,7 @@ export function splitLongText(text, maxLen) {
   while (rest.length > maxLen) {
     let cut = -1;
     const window = rest.slice(0, maxLen);
-    for (const re of [/[.!?]["'”’)]?\s+/g, /[;:]\s+/g, /,\s+/g, /\s+/g]) {
+    for (const re of [/[.!?。！？]["'”’」』)]?\s*/g, /[;:：；]\s*/g, /[，,]\s*/g, /\s+/g]) {
       let m;
       const rx = new RegExp(re.source, re.flags);
       while ((m = rx.exec(window))) cut = m.index + m[0].length - 1;
@@ -290,7 +290,7 @@ let sentenceSegmenter = null;
 function segmenter() {
   if (sentenceSegmenter !== undefined && sentenceSegmenter !== null) return sentenceSegmenter;
   sentenceSegmenter = window.Intl?.Segmenter
-    ? new Intl.Segmenter('en', { granularity: 'sentence' })
+    ? new Intl.Segmenter(navigator.language || 'en', { granularity: 'sentence' })
     : null;
   return sentenceSegmenter;
 }
@@ -301,7 +301,7 @@ export function detectSentenceSegments(text) {
   if (seg) {
     for (const s of seg.segment(text)) out.push({ text: s.segment, start: s.index });
   } else {
-    const re = /[^.!?]+[.!?]+(?:["'”’)]+)?\s*|[^.!?]+$/g;
+    const re = /[^.!?。！？…]+[.!?。！？…]+(?:["'”’」』)]+)?\s*|[^.!?。！？…]+$/g;
     let m;
     while ((m = re.exec(text))) out.push({ text: m[0], start: m.index });
   }

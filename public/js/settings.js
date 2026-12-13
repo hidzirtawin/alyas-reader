@@ -22,6 +22,7 @@ import {
   $, esc, icon, clamp, formatBytes, downloadBlob,
 } from './util.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
+import { t, uiLanguage, applyI18n } from './i18n.js';
 import { openLibrivox, stopLibrivox } from './librivox.js';
 
 export function renderSettings(app) {
@@ -47,6 +48,19 @@ export function renderSettings(app) {
     </div>
     <div class="settings-grid">
       <div class="settings-col">
+
+        <section class="panel set-card">
+          <h3>${icon('type')} ${t('settings.language', 'Language')}</h3>
+          <p class="set-desc">${t('settings.languageSub', 'Applies to the main screens. Book text and voices keep their own languages.')}</p>
+          <div class="set-body">
+            <div class="set-row">
+              <span class="set-label">Interface</span>
+              <select class="select" id="setUiLanguage" aria-label="Interface language" style="width:190px">
+                ${[['en', 'English'], ['ms', 'Bahasa Melayu'], ['zh', '简体中文'], ['ta', 'தமிழ்']].map(([value, label]) => `<option value="${value}"${uiLanguage() === value ? ' selected' : ''}>${label}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+        </section>
 
         <section class="panel set-card">
           <h3>Appearance</h3>
@@ -580,6 +594,14 @@ function onSettingsChange(app, e) {
   }
   const id = e.target.id;
   if (!id) return;
+  if (id === 'setUiLanguage') {
+    savePrefs({ uiLanguage: e.target.value }, { silent: true });
+    applyI18n();
+    renderSettings(app);
+    app.renderCurrent?.();
+    toast('Language updated', 'ok');
+    return;
+  }
   if (id === 'setNarration') {
     savePrefs({ tts: { enabled: e.target.checked } });
     renderSettings(app);

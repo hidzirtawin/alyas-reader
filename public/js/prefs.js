@@ -15,6 +15,8 @@ export const FONTS = [
   { id: 'lexend', name: 'Lexend', stack: "'Lexend', Verdana, sans-serif", note: 'Readable sans' },
   { id: 'inter', name: 'Inter', stack: "'Inter', -apple-system, system-ui, sans-serif", note: 'Modern' },
   { id: 'opendyslexic', name: 'OpenDyslexic', stack: "'OpenDyslexic', Verdana, sans-serif", note: 'Dyslexia-friendly' },
+  { id: 'cjk-serif', name: 'CJK Serif', stack: "'Noto Serif CJK SC','Noto Serif SC','Songti SC','STSong','SimSun',Georgia,serif", note: '中文 · 日本語' },
+  { id: 'cjk-sans', name: 'CJK Sans', stack: "'Noto Sans CJK SC','Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif", note: '中文 · 日本語' },
   { id: 'system', name: 'System', stack: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif", note: 'Native' },
 ];
 
@@ -31,6 +33,7 @@ const DEFAULTS = {
   theme: 'paper',
   librarySort: 'recent',
   lastBackupAt: 0,
+  uiLanguage: '',
   reader: {
     font: 'literata',
     size: 19,
@@ -192,6 +195,8 @@ export function fontById(id) {
 export function applyPrefs() {
   const root = document.documentElement;
   root.dataset.theme = prefs.theme || 'paper';
+  const uiBase = String(prefs.uiLanguage || navigator.language || 'en').toLowerCase().split('-')[0];
+  root.lang = uiBase === 'zh' ? 'zh-Hans' : (uiBase === 'ms' || uiBase === 'ta' || uiBase === 'en' ? uiBase : 'en');
   const r = prefs.reader;
   root.style.setProperty('--reader-font', fontById(r.font).stack);
   root.style.setProperty('--reader-size', `${r.size}px`);

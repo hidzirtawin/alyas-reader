@@ -91,18 +91,18 @@
           <path d="M45.6 33.6c1.3 1 3 1 4.3 0" fill="none" stroke="#21301c" stroke-width="1.2" stroke-linecap="round"/>
         </svg>
       </span>
-      <span class="brand-text">Alya’s Reader<em>your private reading room</em></span>
+      <span class="brand-text">Alya’s Reader<em data-i18n="brand.tagline">your private reading room</em></span>
     </div>
 
     <nav class="rail-nav" aria-label="Main">
       <button class="rail-link is-active" data-view="library">
-        <svg><use href="#i-book"/></svg><span>Books &amp; audio</span><span class="rail-count" id="railBookCount"></span>
+        <svg><use href="#i-book"/></svg><span data-i18n="nav.library">Books &amp; audio</span><span class="rail-count" id="railBookCount"></span>
       </button>
       <button class="rail-link" data-view="bookmarks">
-        <svg><use href="#i-bookmark"/></svg><span>Marks &amp; notes</span><span class="rail-count" id="railMarkCount"></span>
+        <svg><use href="#i-bookmark"/></svg><span data-i18n="nav.marks">Marks &amp; notes</span><span class="rail-count" id="railMarkCount"></span>
       </button>
       <button class="rail-link" data-view="settings">
-        <svg><use href="#i-settings"/></svg><span>Settings</span>
+        <svg><use href="#i-settings"/></svg><span data-i18n="nav.settings">Settings</span>
       </button>
     </nav>
 
@@ -113,12 +113,12 @@
 
     <div class="rail-foot">
       <div class="storage">
-        <div class="storage-top"><span>Local storage</span><span id="storageLabel">—</span></div>
+        <div class="storage-top"><span data-i18n="storage.local">Local storage</span><span id="storageLabel">—</span></div>
         <div class="storage-bar"><i id="storageFill"></i></div>
-        <p class="storage-note"><svg><use href="#i-shield"/></svg> Files stay local unless you choose an outside tool.</p>
+        <p class="storage-note"><svg><use href="#i-shield"/></svg> <span data-i18n="storage.note">Files stay local unless you choose an outside tool.</span></p>
       </div>
       <button class="rail-add" id="railAdd">
-        <svg><use href="#i-plus"/></svg> Add files
+        <svg><use href="#i-plus"/></svg> <span data-i18n="action.addFiles">Add files</span>
       </button>
     </div>
   </aside>
@@ -133,10 +133,10 @@
       <div class="topbar-actions">
         <label class="search" id="searchWrap">
           <svg><use href="#i-search"/></svg>
-          <input id="librarySearch" type="search" placeholder="Search library" autocomplete="off" spellcheck="false" aria-label="Search library">
+          <input id="librarySearch" type="search" data-i18n-ph="search.library" placeholder="Search library" autocomplete="off" spellcheck="false" aria-label="Search library">
         </label>
-        <button class="btn btn-quiet" id="freeBooksBtn" title="Find free books"><svg><use href="#i-book"/></svg><span>Free books</span></button>
-        <button class="btn btn-primary" id="addBookBtn"><svg><use href="#i-plus"/></svg><span>Add files</span></button>
+        <button class="btn btn-quiet" id="freeBooksBtn" title="Find free books"><svg><use href="#i-book"/></svg><span data-i18n="action.freeBooks">Free books</span></button>
+        <button class="btn btn-primary" id="addBookBtn"><svg><use href="#i-plus"/></svg><span data-i18n="action.addFiles">Add files</span></button>
       </div>
     </header>
 
@@ -147,8 +147,8 @@
 <div class="drop-veil" id="dropVeil" aria-hidden="true">
   <div class="drop-card">
     <div class="drop-icon"><svg><use href="#i-upload"/></svg></div>
-    <h2>Drop files to add them to your library</h2>
-    <p>EPUB, PDF, Word, ODT, RTF, HTML, FB2, TXT or Markdown</p>
+    <h2 data-i18n="drop.title">Drop files to add them to your library</h2>
+    <p data-i18n="drop.sub">EPUB, PDF, Word, ODT, RTF, HTML, FB2, TXT or Markdown</p>
   </div>
 </div>
 
@@ -168,7 +168,7 @@
       <button class="icon-btn" id="tocBtn" title="Contents (C)" aria-label="Contents"><svg><use href="#i-list"/></svg></button>
       <button class="icon-btn" id="bmBtn" title="Bookmark (B)" aria-label="Bookmark this spot"><svg><use href="#i-bookmark"/></svg></button>
       <button class="listen-btn" id="ttsBtn" title="Listen (T)">
-        <svg><use href="#i-loudhailer"/></svg><span>Listen</span>
+        <svg><use href="#i-loudhailer"/></svg><span data-i18n="reader.listen">Listen</span>
       </button>
       <button class="icon-btn type-btn" id="typeBtn" title="Typeface &amp; theme (A)" aria-label="Reading appearance">Aa</button>
       <button class="icon-btn" id="moreBtn" title="More" aria-label="More options"><svg><use href="#i-more"/></svg></button>
@@ -222,8 +222,8 @@
   <aside class="drawer" id="tocDrawer" aria-hidden="true" aria-label="Contents">
     <div class="drawer-head">
       <div>
-        <span class="eyebrow">Contents</span>
-        <h2 id="tocTitle">Chapters</h2>
+        <span class="eyebrow" data-i18n="toc.eyebrow">Contents</span>
+        <h2 id="tocTitle" data-i18n="toc.title">Chapters</h2>
       </div>
       <button class="icon-btn" id="tocClose" aria-label="Close contents"><svg><use href="#i-x"/></svg></button>
     </div>
@@ -233,7 +233,7 @@
 
   <div class="popover type-panel" id="typePanel" hidden>
     <div class="panel-head">
-      <h3>Appearance</h3>
+      <h3 data-i18n="appearance.title">Appearance</h3>
       <button class="icon-btn" id="typeClose" aria-label="Close appearance panel"><svg><use href="#i-x"/></svg></button>
     </div>
     <div class="panel-scroll" id="typePanelBody"></div>

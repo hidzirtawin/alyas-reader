@@ -2480,6 +2480,20 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .dc-stat { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: 10.5px; color: var(--ink-3); }
 .dc-stat svg { width: 12px; height: 12px; flex: none; color: var(--accent); }
 .dc-desc { margin-top: 9px; font-size: 11.5px; line-height: 1.55; color: var(--ink-2); }
+.dc-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.dc-badge {
+  padding: 3px 8px; border-radius: 999px; font-size: 10px; font-weight: 600;
+  background: var(--accent-soft); color: var(--accent);
+}
+.dc-more {
+  display: inline-flex; align-items: center; gap: 5px; margin-top: 10px;
+  padding: 0; border: 0; background: none; color: var(--accent);
+  font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer;
+}
+.dc-more svg { width: 12px; height: 12px; }
+.dc-more:hover { text-decoration: underline; }
+button.dc-subject { font-family: inherit; cursor: pointer; }
+button.dc-subject:hover { border-color: var(--accent); color: var(--accent); }
 .dc-subjects { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
 .dc-subject { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 10px; color: var(--ink-3); }
 .dc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
@@ -2519,3 +2533,16 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .lv-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .lv-actions .btn { display: inline-flex; align-items: center; gap: 5px; }
 .lv-actions .btn svg { width: 13px; height: 13px; }
+
+/* Accessibility: honour reduced-motion and keep touch targets generous. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (pointer: coarse) {
+  .icon-btn { min-width: 44px; min-height: 44px; }
+}

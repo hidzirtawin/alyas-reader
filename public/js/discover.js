@@ -48,7 +48,7 @@ const state = {
   ebook: {
     q: '', mode: 'all', topic: '', lang: 'en', page: 1,
     results: [], count: 0, hasNext: false, hasPrev: false,
-    loading: false, error: '', token: 0, searched: false, source: 'gutendex',
+    loading: false, error: '', token: 0, searched: false, source: 'gutendex', autoBroadened: false,
     detail: null, busy: false, detailError: '',
   },
   audio: {
@@ -222,9 +222,8 @@ function slug(value = '') {
 }
 
 function inLibrary(book) {
-  const wanted = normalizeTitle(book?.title);
-  if (!wanted) return false;
-  return (window.lumen?.books || []).some(entry => normalizeTitle(entry.title) === wanted);
+  if (!book?.title) return false;
+  return (window.lumen?.books || []).some(entry => titlesMatch(entry.title, book.title));
 }
 
 function stripPgBoilerplate(text = '') {
@@ -291,10 +290,11 @@ async function fetchArchiveEbooks(e) {
   };
 }
 
-async function searchEbooks({ page = null, force = false } = {}) {
+async function searchEbooks({ page = null, force = false, auto = false } = {}) {
   const e = state.ebook;
   const token = ++e.token;
   if (page != null) e.page = page;
+  if (!auto) e.autoBroadened = false;
   e.loading = true;
   e.error = '';
   render();
@@ -318,6 +318,11 @@ async function searchEbooks({ page = null, force = false } = {}) {
       e.count = Number(data?.count) || 0;
       e.hasNext = !!data?.next;
       e.hasPrev = !!data?.previous;
+      if (!auto && e.lang && e.q && e.count === 0) {
+        e.lang = '';
+        e.autoBroadened = true;
+        return searchEbooks({ page: 1, force: true, auto: true });
+      }
       return;
     }
     let data = !force ? state.cache.get(url) : null;
@@ -342,6 +347,13 @@ async function searchEbooks({ page = null, force = false } = {}) {
     e.count = Number(data?.count) || 0;
     e.hasNext = !!data?.next;
     e.hasPrev = !!data?.previous;
+    // No hits under the language filter: quietly broaden to all languages
+    // (e.g. a German travel book about Singapore) and say so in the results.
+    if (!auto && e.lang && e.q && e.count === 0) {
+      e.lang = '';
+      e.autoBroadened = true;
+      return searchEbooks({ page: 1, force: true, auto: true });
+    }
   } catch (err) {
     if (token !== e.token) return;
     e.results = [];
@@ -554,10 +566,96 @@ async function downloadPick(identifier, pick, pgId, title, author) {
   return new File([text], `${slug(title)}.txt`, { type: 'text/plain' });
 }
 
+/* Standard Ebooks produces carefully proofread EPUBs of public-domain
+   books and serves them with CORS headers (unlike archive.org's EPUBs).
+   Their download pages hand out a tokenised file link; we follow it and
+   fall back to the archive.org text copies when anything does not match. */
+function seSlug(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function titlesMatch(left, right) {
+  const a = normalizeTitle(left);
+  const b = normalizeTitle(right);
+  if (!a || !b) return true;
+  if (a === b) return true;
+  const [short, long] = a.length < b.length ? [a, b] : [b, a];
+  return short.length >= 4 && long.includes(short);
+}
+
+async function readEpubTitle(blob) {
+  if (!window.JSZip) return '';
+  try {
+    const zip = await window.JSZip.loadAsync(blob);
+    const container = zip.file('META-INF/container.xml');
+    if (!container) return '';
+    const containerXml = await container.async('string');
+    const opfPath = /full-path="([^"]+)"/.exec(containerXml)?.[1];
+    if (!opfPath) return '';
+    const opf = zip.file(decodeURIComponent(opfPath)) || zip.file(opfPath);
+    if (!opf) return '';
+    const opfXml = await opf.async('string');
+    const title = /<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i.exec(opfXml)?.[1] || '';
+    return title.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function fetchStandardEbooksFile(book) {
+  const author = authorNames(book).split(',')[0].trim().replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const titleSlug = seSlug(String(book.title || '').split(/\s*[:;]\s*/)[0]);
+  if (!author || !titleSlug) throw new Error('no-se-slug');
+  // Archive.org creators can be verbose ("Mary Wollstonecraft (Godwin)
+  // Shelley"); try the full name first, then first+last name.
+  const tokens = author.split(/\s+/).filter(Boolean);
+  const authorSlugs = [...new Set([
+    seSlug(author),
+    tokens.length > 1 ? seSlug(`${tokens[0]} ${tokens[tokens.length - 1]}`) : '',
+  ].filter(Boolean))];
+  let pageUrl = null;
+  for (const authorSlug of authorSlugs) {
+    const candidate = `https://standardebooks.org/ebooks/${authorSlug}/${titleSlug}`;
+    try {
+      const probe = await fetch(candidate, { signal: AbortSignal.timeout?.(20000) });
+      if (probe.ok) { pageUrl = candidate; var foundSlug = authorSlug; break; }
+    } catch {}
+  }
+  if (!pageUrl) throw new Error('no-se-page');
+  const authorSlug = foundSlug;
+  const fileName = `${authorSlug}_${titleSlug}.epub`;
+  const downloadUrl = `${pageUrl}/downloads/${fileName}`;
+  const landing = await (await fetch(downloadUrl, { signal: AbortSignal.timeout?.(20000) })).text().catch(() => '');
+  const tokenMatch = /(?:href="|url=)([^"\s]*download-token=[^"\s]*)/.exec(landing.replace(/&amp;/g, '&'));
+  const fileUrl = tokenMatch ? new URL(tokenMatch[1], pageUrl).href : downloadUrl;
+  const response = await fetch(fileUrl, { signal: AbortSignal.timeout?.(45000) });
+  if (!response.ok) throw new Error('se-download-failed');
+  const blob = await response.blob();
+  if (blob.size < 20000) throw new Error('se-too-small');
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  if (head[0] !== 0x50 || head[1] !== 0x4b) throw new Error('se-not-epub');
+  const epubTitle = await readEpubTitle(blob);
+  if (epubTitle && !titlesMatch(epubTitle, book.title || '')) throw new Error('se-wrong-book');
+  return new File([blob], `${slug(book.title || 'book')}.epub`, { type: 'application/epub+zip' });
+}
+
 async function fetchBookFile(book) {
   const id = pgIdFor(book);
   const title = String(book.title || '').trim() || (id ? `Gutenberg ${id}` : 'book');
   const author = authorNames(book);
+  // Prefer a Standard Ebooks EPUB where one exists; fall back to the
+  // archive.org text copies below.
+  try {
+    return await fetchStandardEbooksFile(book);
+  } catch {
+    // No Standard Ebooks edition (or it could not be fetched): continue.
+  }
   const identifiers = [];
   if (book?.identifier) identifiers.push(book.identifier);
   for (const identifier of await findArchiveIdentifiers(id, title, author)) {
@@ -634,6 +732,7 @@ function ebookResultsMarkup() {
   }
   return `
     ${e.source === 'archive' ? `<p class="dc-note">${icon('info')} The main catalogue is busy, so these results come from archive.org's Project Gutenberg mirror.</p>` : ''}
+    ${e.autoBroadened ? `<p class="dc-note">${icon('info')} No matches in the selected language — showing all languages. Tap “Any language” to change this.</p>` : ''}
     <p class="dc-count">${countLabel(e.count)} book${e.count === 1 ? '' : 's'}${e.q ? ` for “${esc(e.q)}”` : ''}</p>
     <div class="dc-grid">
       ${results.map(book => `
@@ -676,8 +775,17 @@ function ebookDetailMarkup() {
         <h3>${esc(book.title || 'Untitled')}</h3>
         <p class="dc-by">by ${esc(authorDisplay(book))}${life ? ` · ${esc(life)}` : ''}${lang ? ` · ${esc(lang)}` : ''}</p>
         ${book.download_count ? `<p class="dc-stat">${icon('download')} ${countLabel(book.download_count)} downloads on ${esc(downloadsFrom)}</p>` : ''}
+        ${(() => {
+          const fmts = book.formats || {};
+          const badges = [];
+          if (fmts['application/epub+zip']) badges.push('EPUB on Gutenberg');
+          if (fmts['text/plain']) badges.push('Text on Gutenberg');
+          if (book.source === 'archive') badges.push('Text on archive.org');
+          return badges.length ? `<div class="dc-badges">${badges.map(badge => `<span class="dc-badge">${esc(badge)}</span>`).join('')}</div>` : '';
+        })()}
         ${summary ? `<p class="dc-desc">${esc(summary)}</p>` : ''}
-        ${subjects.length ? `<div class="dc-subjects">${subjects.map(subject => `<span class="dc-subject">${esc(subject)}</span>`).join('')}</div>` : ''}
+        ${authorNames(book) ? `<button type="button" class="dc-more" data-dc-more-author>${icon('arrow-right')} More by ${esc(authorNames(book))}</button>` : ''}
+        ${subjects.length ? `<div class="dc-subjects">${subjects.map(subject => `<button type="button" class="dc-subject" data-dc-subject="${esc(subject)}" title="Find more like this">${esc(subject)}</button>`).join('')}</div>` : ''}
         <div class="dc-actions">
           <button class="btn btn-primary" type="button" data-dc-add ${busy || added ? 'disabled' : ''}>
             ${busy ? 'Preparing…' : added ? `${icon('check')} In your library` : `${icon('download')} Add to library`}
@@ -686,7 +794,7 @@ function ebookDetailMarkup() {
           ${extUrl ? `<a class="btn btn-quiet" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">${esc(extLabel)}</a>` : ''}
         </div>
         ${errorText ? `<p class="dc-error">${esc(errorText)}${extUrl ? ` You can open the catalogue page and import the file you download: <a href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Open page ↗</a>` : ''}</p>` : ''}
-        <p class="dc-note">${icon('info')} Files come from archive.org's Project Gutenberg mirror; the text is stored in your library like any imported book.</p>
+        <p class="dc-note">${icon('info')} Files come from Standard Ebooks or archive.org's Project Gutenberg mirror, and are stored in your library like any imported book.</p>
       </div>
     </div>`;
 }
@@ -811,6 +919,26 @@ function ensureLoaded() {
 }
 
 function onMainClick(event) {
+  const subjectBtn = event.target.closest('[data-dc-subject]');
+  if (subjectBtn) {
+    state.ebook.q = subjectBtn.dataset.dcSubject;
+    state.ebook.mode = 'all';
+    state.ebook.topic = '';
+    state.ebook.page = 1;
+    state.ebook.detail = null;
+    searchEbooks({ force: true });
+    return;
+  }
+  if (event.target.closest('[data-dc-more-author]')) {
+    const author = authorNames(state.ebook.detail);
+    if (!author) return;
+    state.ebook.q = author;
+    state.ebook.mode = 'author';
+    state.ebook.page = 1;
+    state.ebook.detail = null;
+    searchEbooks({ force: true });
+    return;
+  }
   const card = event.target.closest('[data-dc-key]');
   if (card) {
     const wanted = card.dataset.dcKey;

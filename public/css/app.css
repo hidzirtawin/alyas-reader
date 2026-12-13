@@ -413,7 +413,13 @@ textarea.input { height: auto; min-height: 84px; padding: 11px 13px; resize: ver
 .view { width: 100%; max-width: 1280px; margin: 0 auto; padding: 28px 34px 90px; outline: none; }
 
 /* ── Library ──────────────────────────────────────────────────────── */
-.section-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+.section-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; row-gap: 8px; }
+@media (max-width: 640px) {
+  .section-head { gap: 8px; }
+  .section-head h2 { flex: 1 1 auto; min-width: 0; }
+  .section-head .btn { flex: 0 0 auto; }
+  .section-head .sort-wrap { margin-left: auto; }
+}
 .section-head h2 { font-family: var(--font-display); font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 .section-head .count { font-size: 11.5px; color: var(--ink-3); background: var(--surface-2); border-radius: 999px; padding: 2px 8px; }
 .section-head .spacer { flex: 1; }

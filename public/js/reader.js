@@ -269,6 +269,11 @@ export async function openReader(app, bookId, target = {}) {
   }
 }
 
+export function detachedTtsPlaying() {
+  const engine = detachedTTS?.state?.engine;
+  return !!(engine && (engine.state === 'playing' || engine.state === 'loading'));
+}
+
 export async function closeReader({ skipReload = false, skipSave = false } = {}) {
   const state = S;
   if (!state) return;
@@ -777,29 +782,39 @@ function wireEvents(state) {
     handleDockAction(state, btn.dataset.tts);
   };
 
-  refs.ttsSpeedRange.addEventListener('input', () => {
+  const onSpeedRangeInput = () => {
     state.engine?.setRate(Number(refs.ttsSpeedRange.value));
     updateSpeedLabel();
-  });
-  refs.ttsSeek.addEventListener('input', () => {
+  };
+  refs.ttsSpeedRange.addEventListener('input', onSpeedRangeInput);
+  const onTtsSeekInput = () => {
     state.ttsSeeking = true;
     state.ttsSeekRequested = Number(refs.ttsSeek.value);
     const progress = readerTimelineProgress(state);
     if (!progress) return;
     refs.ttsElapsed.textContent = formatAudioTime(progress.duration * state.ttsSeekRequested / 1000);
-  });
-  refs.ttsSeek.addEventListener('change', () => {
+  };
+  refs.ttsSeek.addEventListener('input', onTtsSeekInput);
+  const onTtsSeekChange = () => {
     const progress = readerTimelineProgress(state);
     const requested = Number.isFinite(state.ttsSeekRequested) ? state.ttsSeekRequested : Number(refs.ttsSeek.value);
     if (progress) seekReaderTimeline(state, progress.duration * requested / 1000);
     state.ttsSeekRequested = null;
     state.ttsSeeking = false;
     updateTTSTimeline(state);
-  });
-  refs.ttsSeek.addEventListener('pointercancel', () => {
+  };
+  refs.ttsSeek.addEventListener('change', onTtsSeekChange);
+  const onTtsSeekCancel = () => {
     state.ttsSeeking = false;
     state.ttsSeekRequested = null;
     updateTTSTimeline(state);
+  };
+  refs.ttsSeek.addEventListener('pointercancel', onTtsSeekCancel);
+  state.cleanup.push(() => {
+    refs.ttsSpeedRange.removeEventListener('input', onSpeedRangeInput);
+    refs.ttsSeek.removeEventListener('input', onTtsSeekInput);
+    refs.ttsSeek.removeEventListener('change', onTtsSeekChange);
+    refs.ttsSeek.removeEventListener('pointercancel', onTtsSeekCancel);
   });
 
   const closeSpeedPanel = e => {

@@ -100,7 +100,7 @@ export function normalizeForSpeech(input = '') {
   text = text.replace(/(\d)\s*[*×]\s*(\d)/g, '$1 times $2');
 
   // Chapter/Part numerals in roman form are spoken as numbers.
-  text = text.replace(/\b(Chapter|Ch|Part|Book|Volume|Vol|Act|Scene|Canto|Appendix)\s+([IVXLCDM]{2,})\b/g, (match, label, roman) => {
+  text = text.replace(/\b(Chapter|Ch|Part|Book|Volume|Vol|Act|Scene|Canto|Appendix)\s+([IVXLCDM]{1,})\b/g, (match, label, roman) => {
     const value = romanToNumber(roman);
     return value ? `${label} ${numberToWords(value)}` : match;
   });

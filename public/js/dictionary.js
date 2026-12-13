@@ -291,6 +291,8 @@ export function openDictionary(rawWord, language = 'en') {
   const fill = body.querySelector('#dictFill');
 
   if (lang !== 'en') {
+    const subEl = body.closest('.modal')?.querySelector('.modal-sub');
+    if (subEl) subEl.textContent = 'English Wiktionary glosses';
     (async () => {
       const hit = await lookupWiktionarySection(word, lang);
       if (currentModal !== m) return;

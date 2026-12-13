@@ -196,7 +196,7 @@ export function applyPrefs() {
   const root = document.documentElement;
   root.dataset.theme = prefs.theme || 'paper';
   const uiBase = String(prefs.uiLanguage || navigator.language || 'en').toLowerCase().split('-')[0];
-  root.lang = uiBase === 'zh' ? 'zh-Hans' : (uiBase === 'ms' || uiBase === 'ta' || uiBase === 'en' ? uiBase : 'en');
+  root.lang = uiBase === 'zh' ? 'zh-Hans' : (uiBase === 'ms' || uiBase === 'id' ? 'ms' : uiBase === 'ta' || uiBase === 'en' ? uiBase : 'en');
   const r = prefs.reader;
   root.style.setProperty('--reader-font', fontById(r.font).stack);
   root.style.setProperty('--reader-size', `${r.size}px`);

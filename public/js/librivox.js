@@ -1714,6 +1714,10 @@ export function librivoxActive() {
   return !state.stopping && !!state.item && state.sections.length > 0 && !!state.audio;
 }
 
+export function librivoxPlaying() {
+  return librivoxActive() && !state.audio.paused && !state.audio.ended;
+}
+
 export function stopLibrivox() {
   if (state.stopping) return;
   // Nothing loaded (for example, a voice preview while the LibriVox panel was

@@ -6,8 +6,8 @@ import { applyI18n } from './i18n.js';
 import { renderLibrary, importFiles, refreshImportQueue, openAddLinkModal } from './library.js';
 import { renderMarks } from './bookmarks.js';
 import { renderSettings } from './settings.js';
-import { openReader, closeReader, restoreReadingSession } from './reader.js';
-import { librivoxActive } from './librivox.js';
+import { openReader, closeReader, restoreReadingSession, detachedTtsPlaying } from './reader.js';
+import { librivoxPlaying } from './librivox.js';
 import { shortcutsModal, toast } from './ui.js';
 import { openBookSources } from './sources.js';
 import { openDiscover } from './discover.js';
@@ -279,9 +279,9 @@ function recordInsightTick() {
   let listen = 0;
   try {
     const engine = window.lumen?.reader?.engine;
-    const ttsActive = !!document.querySelector('.tts-np')
+    const ttsActive = detachedTtsPlaying()
       || !!(engine && (engine.state === 'playing' || engine.state === 'loading'));
-    if (librivoxActive() || ttsActive) listen = delta;
+    if (librivoxPlaying() || ttsActive) listen = delta;
     else if (window.lumen?.reader) read = delta;
   } catch {}
   if (!read && !listen) return;

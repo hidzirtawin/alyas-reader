@@ -6,6 +6,7 @@ import { renderLibrary, importFiles, refreshImportQueue } from './library.js';
 import { renderMarks } from './bookmarks.js';
 import { renderSettings } from './settings.js';
 import { openReader, closeReader, restoreReadingSession } from './reader.js';
+import { librivoxActive } from './librivox.js';
 import { shortcutsModal, toast } from './ui.js';
 import { openBookSources } from './sources.js';
 import { openDiscover } from './discover.js';
@@ -260,6 +261,37 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('focus', checkForUpdateSoon);
+
+/* ── Private reading insights (local daily totals only) ──────────── */
+let lastInsightAt = Date.now();
+function recordInsightTick() {
+  const now = Date.now();
+  const delta = Math.min(60, Math.round((now - lastInsightAt) / 1000));
+  lastInsightAt = now;
+  if (delta < 5 || document.visibilityState !== 'visible') return;
+  let read = 0;
+  let listen = 0;
+  try {
+    const engine = window.lumen?.reader?.engine;
+    const ttsActive = !!document.querySelector('.tts-np')
+      || !!(engine && (engine.state === 'playing' || engine.state === 'loading'));
+    if (librivoxActive() || ttsActive) listen = delta;
+    else if (window.lumen?.reader) read = delta;
+  } catch {}
+  if (!read && !listen) return;
+  try {
+    const all = JSON.parse(localStorage.getItem('alya.insights.v1') || '{}');
+    const day = new Date().toISOString().slice(0, 10);
+    all[day] = {
+      read: (all[day]?.read || 0) + read,
+      listen: (all[day]?.listen || 0) + listen,
+    };
+    const days = Object.keys(all).sort();
+    while (days.length > 120) delete all[days.shift()];
+    localStorage.setItem('alya.insights.v1', JSON.stringify(all));
+  } catch {}
+}
+setInterval(recordInsightTick, 20000);
 
 /* ── Default voice warm-up ───────────────────────────────────────── */
 let voicePill = null;

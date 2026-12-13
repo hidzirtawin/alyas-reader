@@ -35,7 +35,7 @@ export function renderLibrary(app) {
   const importQueue = importQueueMarkup(app);
 
   if (!app.books.length) {
-    view.innerHTML = `${importQueue}${continueShelfMarkup()}${emptyStateMarkup()}`;
+    view.innerHTML = `${importQueue}${continueShelfMarkup()}${insightsMarkup(app)}${emptyStateMarkup()}`;
     view.onclick = e => onLibraryClick(app, e);
     refreshImportQueue(app);
     return;
@@ -58,6 +58,7 @@ export function renderLibrary(app) {
     ${importQueue}
     ${hero}
     ${shelf}
+    ${query ? '' : insightsMarkup(app)}
     ${collectionBar}
     <div class="section-head">
       <h2>${query ? 'Search results' : (activeCollection || 'All books')}</h2>
@@ -131,6 +132,38 @@ function shelfDuration(seconds = 0) {
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function insightsMarkup(app) {
+  let all = {};
+  try { all = JSON.parse(localStorage.getItem('alya.insights.v1') || '{}'); } catch { return ''; }
+  const days = Object.keys(all).sort();
+  if (!days.length) return '';
+  const dayKey = offset => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
+  let read = 0;
+  let listen = 0;
+  for (let i = 0; i < 7; i++) {
+    const entry = all[dayKey(i)];
+    read += entry?.read || 0;
+    listen += entry?.listen || 0;
+  }
+  if (!read && !listen) return '';
+  let streak = 0;
+  for (let i = 0; i < 365; i++) {
+    const entry = all[dayKey(i)];
+    if (entry && (entry.read || entry.listen)) streak++;
+    else if (i === 0) continue;
+    else break;
+  }
+  const finished = (app.books || []).filter(book => book.readingStatus === 'finished'
+    || ((app.progress.get(book.id)?.percent || 0) >= 99.5 && book.readingStatus !== 'active')).length;
+  const bits = [];
+  if (read) bits.push(`Reading ${shelfDuration(read)}`);
+  if (listen) bits.push(`Listening ${shelfDuration(listen)}`);
+  if (finished) bits.push(`${finished} finished`);
+  if (streak > 1) bits.push(`${streak}-day streak`);
+  if (!bits.length) return '';
+  return `<div class="insights-strip">${icon('clock')}<span>Your week · ${esc(bits.join(' · '))}</span></div>`;
 }
 
 function continueShelfMarkup() {

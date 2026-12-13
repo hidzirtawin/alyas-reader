@@ -1,7 +1,7 @@
 {
   "name": "Alya’s Reader",
   "short_name": "Alya’s Reader",
-  "description": "A private audiobook studio and book reader. Turn your own files into MP3s with fast local voices.",
+  "description": "A private reading room: read your own books, discover free Gutenberg classics, and listen with offline voices or human LibriVox narration.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -130,6 +130,7 @@ export const db = {
   putLibrivoxAudio(record) { return put('librivoxAudio', record); },
   getLibrivoxAudio(id) { return get('librivoxAudio', id); },
   listLibrivoxAudio(itemId) { return byIndex('librivoxAudio', 'itemId', itemId); },
+  listAllLibrivoxAudio() { return getAll('librivoxAudio'); },
   deleteLibrivoxAudio(id) { return del('librivoxAudio', id); },
 
   async listBooks() {
@@ -192,7 +193,7 @@ export const db = {
 
   async clearAll() {
     const dbi = await openDB();
-    const names = ['books', 'files', 'progress', 'bookmarks', 'highlights', 'imports', 'audioExports'];
+    const names = ['books', 'files', 'progress', 'bookmarks', 'highlights', 'imports', 'audioExports', 'librivoxAudio'];
     const tx = dbi.transaction(names, 'readwrite');
     names.forEach(n => tx.objectStore(n).clear());
     await done(tx);

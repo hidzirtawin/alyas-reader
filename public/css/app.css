@@ -2241,6 +2241,26 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .tts-np-play:active { transform: scale(.96); }
 .tts-np-stop { flex: none; }
 
+.storage-breakdown { margin-top: 8px; display: grid; gap: 4px; }
+.storage-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 11.5px; color: var(--ink-2);
+}
+.storage-row .storage-amt { color: var(--ink-3); font-variant-numeric: tabular-nums; text-align: right; }
+.storage-row-sub { padding-left: 12px; border-left: 2px solid var(--line); }
+.storage-row em { font-style: normal; color: var(--ink-3); font-size: 10.5px; }
+.storage-warn {
+  display: flex; gap: 7px; align-items: flex-start; margin-top: 6px;
+  font-size: 11px; line-height: 1.5; color: var(--accent);
+}
+.storage-warn svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+
+.insights-strip {
+  display: flex; align-items: center; gap: 8px; margin: 2px 0 10px;
+  font-size: 11.5px; color: var(--ink-3);
+}
+.insights-strip svg { width: 14px; height: 14px; color: var(--accent); flex: none; }
+
 .continue-shelf { margin: 4px 0 6px; }
 .continue-head h3 {
   display: flex; align-items: center; gap: 7px; margin: 0 0 8px;

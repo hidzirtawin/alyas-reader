@@ -219,6 +219,16 @@ export function renderSettings(app) {
               </div>
               <button class="btn btn-sm" id="clearNarrationCache">Clear</button>
             </div>
+            <div class="divider"></div>
+            <div class="set-label">Storage breakdown</div>
+            <div id="storageBreakdown" class="storage-breakdown">Checking…</div>
+            <div class="set-row" style="margin-top:10px">
+              <div>
+                <div class="set-label">Keep data when storage is tight</div>
+                <div class="set-sub" id="persistSub">Checking…</div>
+              </div>
+              <button class="btn btn-sm" id="requestPersist">Keep mine</button>
+            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
               <button class="btn btn-sm btn-primary" id="backupLibrary">${icon('download')} Backup library</button>
               <button class="btn btn-sm" id="restoreLibrary">${icon('upload')} Restore backup</button>
@@ -254,6 +264,59 @@ export function renderSettings(app) {
   view.onchange = e => onSettingsChange(app, e);
   refreshVoiceStore();
   refreshNarrationCache();
+  refreshStorageBreakdown(app);
+}
+
+async function refreshStorageBreakdown(app) {
+  const box = $('#storageBreakdown');
+  if (!box) return;
+  const row = (label, detail) => `<div class="storage-row"><span>${esc(label)}</span><span class="storage-amt">${esc(detail)}</span></div>`;
+  try {
+    const [voices, narration, estimate, lvRecords] = await Promise.all([
+      listCachedVoices().catch(() => []),
+      narrationCacheStats().catch(() => ({ clips: 0, bytes: 0 })),
+      db.estimate().catch(() => ({ used: 0, quota: 0 })),
+      db.listAllLibrivoxAudio().catch(() => []),
+    ]);
+    if (!box.isConnected) return;
+    const bookBytes = (app.books || []).reduce((sum, book) => sum + (book.size || 0), 0);
+    const voiceBytes = (voices || []).reduce((sum, voice) => sum + (voice.size || 0), 0);
+    const byItem = new Map();
+    for (const rec of lvRecords || []) {
+      const group = byItem.get(rec.itemId) || { title: rec.title || rec.itemId, count: 0, bytes: 0 };
+      group.count++;
+      group.bytes += rec.size || rec.blob?.size || 0;
+      byItem.set(rec.itemId, group);
+    }
+    const lvBytes = [...byItem.values()].reduce((sum, group) => sum + group.bytes, 0);
+    const pct = estimate.quota ? Math.round((estimate.used / estimate.quota) * 100) : 0;
+    const warn = estimate.quota && pct >= 85
+      ? `<p class="storage-warn">${icon('info')} Storage is ${pct}% full. Removing downloads or old voices helps imports and narration keep working.</p>`
+      : '';
+    box.innerHTML = `
+      ${row('Books & files', `${app.books.length} · ${formatBytes(bookBytes)}`)}
+      ${row('Downloaded voices', voices.length ? `${voices.length} · ${formatBytes(voiceBytes)}` : 'None')}
+      ${row('Narration cache', narration.clips ? `${narration.clips} clips · ${formatBytes(narration.bytes)}` : 'Empty')}
+      ${row('LibriVox downloads', byItem.size ? `${[...byItem.values()].reduce((s, g) => s + g.count, 0)} sections · ${formatBytes(lvBytes)}` : 'None')}
+      ${[...byItem.entries()].map(([itemId, group]) => `
+        <div class="storage-row storage-row-sub">
+          <span>${esc(group.title)} <em>${group.count} sec · ${formatBytes(group.bytes)}</em></span>
+          <button type="button" class="btn btn-sm" data-storage-lv="${esc(itemId)}">Remove</button>
+        </div>`).join('')}
+      ${row('Browser storage used', estimate.quota ? `${formatBytes(estimate.used)} of ${formatBytes(estimate.quota)} (${pct}%)` : formatBytes(estimate.used))}
+      ${warn}`;
+    const persistSub = $('#persistSub');
+    if (persistSub) {
+      const persisted = await navigator.storage?.persisted?.().catch(() => false);
+      if (persistSub.isConnected) {
+        persistSub.textContent = persisted
+          ? 'This browser is keeping your data protected from automatic clearing.'
+          : 'Not yet granted — ask the browser to protect local books and downloads.';
+      }
+    }
+  } catch {
+    if (box.isConnected) box.innerHTML = '<p class="hint">Could not read storage details.</p>';
+  }
 }
 
 function refreshNarrationCache() {
@@ -373,8 +436,26 @@ function onSettingsClick(app, e) {
   if (e.target.closest('#clearNarrationCache')) {
     clearNarrationCache().then(() => {
       refreshNarrationCache();
+      refreshStorageBreakdown(app);
       toast('Narration cache cleared', 'ok');
     }).catch(() => toast('Could not clear the narration cache.', 'err'));
+    return;
+  }
+  const storageLv = e.target.closest('[data-storage-lv]');
+  if (storageLv) {
+    const itemId = storageLv.dataset.storageLv;
+    db.listLibrivoxAudio(itemId).then(async records => {
+      for (const rec of records || []) await db.deleteLibrivoxAudio(rec.id).catch(() => {});
+      refreshStorageBreakdown(app);
+      toast('Offline downloads removed', 'ok');
+    }).catch(() => toast('Could not remove those downloads.', 'err'));
+    return;
+  }
+  if (e.target.closest('#requestPersist')) {
+    navigator.storage?.persist?.().then(granted => {
+      toast(granted ? 'This browser will protect your local data.' : 'Storage protection was not granted by the browser.', granted ? 'ok' : 'info');
+      refreshStorageBreakdown(app);
+    }).catch(() => toast('Storage protection is unavailable here.', 'info'));
     return;
   }
   if (e.target.closest('#showShortcuts')) { app.showShortcuts?.(); return; }

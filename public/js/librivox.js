@@ -40,6 +40,7 @@ const state = {
   downloaded: new Set(),
   downloading: new Set(),
   downloadingAll: false,
+  downloadingAllCancel: false,
   prefetch: null,
   wantPlay: false,
   stallTimer: null,
@@ -754,13 +755,20 @@ function updateDownloadButtons() {
     const done = state.downloaded.has(index);
     currentBtn.innerHTML = `${icon(done ? 'check' : 'download')} ${state.downloading.has(index) ? 'Downloading…' : done ? 'Section downloaded' : 'Download section'}`;
   }
+  const autoBtn = main.querySelector('[data-lv-auto-next]');
+  if (autoBtn) {
+    const on = autoDownloadNextEnabled();
+    autoBtn.innerHTML = `${icon(on ? 'check' : 'download')} Auto-download next: ${on ? 'On' : 'Off'}`;
+    autoBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    autoBtn.classList.toggle('is-active', on);
+  }
   const allBtn = main.querySelector('[data-lv-dl-all]');
   if (allBtn) {
     const total = state.sections.length;
     const have = state.sections.filter((_, i) => state.downloaded.has(i)).length;
     if (state.downloadingAll) {
-      allBtn.innerHTML = `${icon('download')} Downloading ${have}/${total}…`;
-      allBtn.disabled = true;
+      allBtn.innerHTML = `${icon('download')} Downloading ${have}/${total} — tap to cancel`;
+      allBtn.disabled = false;
     } else {
       allBtn.disabled = false;
       allBtn.innerHTML = total && have === total
@@ -817,9 +825,17 @@ async function toggleDownload(index) {
   if (await downloadSection(index)) toast(`Section ${index + 1} downloaded for offline listening.`, 'ok');
 }
 
+function autoDownloadNextEnabled() {
+  try { return localStorage.getItem('alya.lv.autoNext') === '1'; } catch { return false; }
+}
+
 async function downloadAllSections() {
   const item = state.item;
-  if (!item || state.downloadingAll || !state.sections.length) return;
+  if (!item || !state.sections.length) return;
+  if (state.downloadingAll) {
+    state.downloadingAllCancel = true;
+    return;
+  }
   const total = state.sections.length;
   if (state.sections.every((_, i) => state.downloaded.has(i))) {
     for (let i = 0; i < total; i++) {
@@ -847,12 +863,15 @@ async function downloadAllSections() {
     }
   } catch {}
   state.downloadingAll = true;
+  state.downloadingAllCancel = false;
   updateDownloadButtons();
   let ok = 0;
   let failed = 0;
+  let cancelled = false;
   try {
     for (let i = 0; i < total; i++) {
       if (state.item?.id !== item.id) break;
+      if (state.downloadingAllCancel) { cancelled = true; break; }
       if (state.downloaded.has(i)) { ok++; continue; }
       if (await downloadSection(i, { silent: true })) ok++;
       else failed++;
@@ -860,12 +879,17 @@ async function downloadAllSections() {
     }
   } finally {
     state.downloadingAll = false;
+    state.downloadingAllCancel = false;
     if (state.item?.id === item.id) updateDownloadButtons();
   }
   if (state.item?.id !== item.id) return;
-  toast(failed
-    ? `Downloaded ${ok} of ${total} sections (${failed} failed).`
-    : `All ${total} sections downloaded for offline listening.`, failed ? 'err' : 'ok');
+  if (cancelled) {
+    toast(`Download cancelled — ${ok} section${ok === 1 ? '' : 's'} saved on this device.`, 'info');
+  } else {
+    toast(failed
+      ? `Downloaded ${ok} of ${total} sections (${failed} failed).`
+      : `All ${total} sections downloaded for offline listening.`, failed ? 'err' : 'ok');
+  }
 }
 
 function ensureAudio() {
@@ -945,6 +969,12 @@ function playSection(index, { time = 0, autoplay = true } = {}) {
     state.audioObjectUrl = null;
   }
   prefetchNext();
+  if (autoDownloadNextEnabled() && !navigator.connection?.saveData) {
+    const nextIndex = i + 1;
+    if (state.sections[nextIndex] && !state.downloaded.has(nextIndex) && !state.downloading.has(nextIndex)) {
+      downloadSection(nextIndex, { silent: true });
+    }
+  }
   audio.playbackRate = state.speed;
   const prefVolume = Number(getPrefs().tts.volume);
   audio.volume = clamp(Number.isFinite(prefVolume) ? prefVolume : 0.9, 0, 1);
@@ -1172,6 +1202,7 @@ function renderDetail() {
           <button class="btn btn-sm" type="button" data-lv-along>${icon('book')} Read along</button>
           <button class="btn btn-sm" type="button" data-lv-dl-current>${icon('download')} Download section</button>
           <button class="btn btn-sm" type="button" data-lv-dl-all>${icon('download')} Download all</button>
+          <button class="btn btn-sm" type="button" data-lv-auto-next aria-pressed="false">${icon('download')} Auto-download next</button>
           <button class="btn btn-sm" type="button" data-lv-text>${icon('book')} Read the text</button>
           <a class="lv-link" href="${esc(item.detailsUrl)}" target="_blank" rel="noopener noreferrer">Catalogue page ↗</a>
         </div>
@@ -1231,6 +1262,13 @@ function renderDetail() {
     }
     if (event.target.closest('[data-lv-dl-all]')) {
       downloadAllSections();
+      return;
+    }
+    if (event.target.closest('[data-lv-auto-next]')) {
+      const next = !autoDownloadNextEnabled();
+      try { localStorage.setItem('alya.lv.autoNext', next ? '1' : '0'); } catch {}
+      updateDownloadButtons();
+      toast(next ? 'The next section will download automatically while you listen.' : 'Auto-download of the next section is off.', 'info');
       return;
     }
     if (event.target.closest('[data-lv-back]')) {

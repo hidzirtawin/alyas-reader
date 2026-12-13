@@ -357,13 +357,21 @@ function startDetachedTTSBar(state) {
   bar.className = 'tts-np';
   bar.setAttribute('role', 'region');
   bar.setAttribute('aria-label', 'Now playing narration');
+  const reflow = state.mode !== 'pdf';
   bar.innerHTML = `
     <button type="button" class="tts-np-open" data-tts-np-open aria-label="Open book">
       <span class="tts-np-art">${icon('volume')}</span>
       <span class="tts-np-text"><strong>${esc(state.record?.title || 'Narration')}</strong><span data-tts-np-sub>…</span></span>
     </button>
+    ${reflow ? `<button type="button" class="icon-btn tts-np-nav" data-tts-np-prevchap aria-label="Previous chapter" title="Previous chapter">${icon('prev')}</button>` : ''}
+    <button type="button" class="tts-np-seek" data-tts-np-back aria-label="Back 15 seconds" title="Back 15 seconds">${icon('reset')}<span>15s</span></button>
     <button type="button" class="tts-np-play" data-tts-np-play aria-label="Play or pause narration" title="Play or pause narration">${icon(engine.state === 'playing' ? 'pause' : 'play')}</button>
-    <button type="button" class="icon-btn tts-np-stop" data-tts-np-stop aria-label="Stop narration" title="Stop">${icon('x')}</button>`;
+    <button type="button" class="tts-np-seek" data-tts-np-fwd aria-label="Forward 15 seconds" title="Forward 15 seconds">${icon('refresh')}<span>15s</span></button>
+    ${reflow ? `<button type="button" class="icon-btn tts-np-nav" data-tts-np-nextchap aria-label="Next chapter" title="Next chapter">${icon('next')}</button>` : ''}
+    <button type="button" class="lv-mini-speed" data-tts-np-speed aria-label="Narration speed" title="Narration speed">${Number(getPrefs().tts.rate || 1).toFixed(2).replace(/0$/, '')}×</button>
+    <button type="button" class="lv-mini-speed" data-tts-np-sleep aria-label="Sleep timer" title="Sleep timer">${icon('moon')}</button>
+    <button type="button" class="icon-btn tts-np-stop" data-tts-np-stop aria-label="Stop narration" title="Stop">${icon('x')}</button>
+    <span class="tts-np-progress"><i data-tts-np-progress></i></span>`;
   bar.addEventListener('click', event => {
     if (event.target.closest('[data-tts-np-stop]')) {
       stopDetachedTTS();
@@ -378,6 +386,44 @@ function startDetachedTTSBar(state) {
         eng.play();
       }
       updateDetachedBar();
+      return;
+    }
+    const detachedState = detachedTTS?.state;
+    if (event.target.closest('[data-tts-np-back]') || event.target.closest('[data-tts-np-fwd]')) {
+      const delta = event.target.closest('[data-tts-np-fwd]') ? 15000 : -15000;
+      const pos = detachedState ? readerTimelineProgress(detachedState) : null;
+      if (detachedState && pos) seekReaderTimeline(detachedState, pos.position + delta / 1000).catch(() => {});
+      return;
+    }
+    if (event.target.closest('[data-tts-np-speed]')) {
+      const speeds = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+      const current = Number(getPrefs().tts.rate) || 1;
+      const next = speeds.find(speed => speed > current) || speeds[0];
+      setTtsPrefs({ rate: next });
+      const eng = detachedTTS?.state?.engine;
+      if (eng?._audio) eng._audio.playbackRate = next;
+      updateDetachedBar();
+      return;
+    }
+    if (event.target.closest('[data-tts-np-sleep]')) {
+      const presets = [15, 30, 45, 60];
+      const current = getSleepTimer()?.minutes;
+      const at = presets.indexOf(current);
+      if (at < 0) startSleepTimer(presets[0]);
+      else if (at < presets.length - 1) startSleepTimer(presets[at + 1]);
+      else cancelSleepTimer();
+      updateDetachedBar();
+      return;
+    }
+    if (event.target.closest('[data-tts-np-prevchap]') || event.target.closest('[data-tts-np-nextchap]')) {
+      const s = detachedTTS?.state;
+      if (!s?.book?.chapters?.length) return;
+      const dir = event.target.closest('[data-tts-np-nextchap]') ? 1 : -1;
+      const target = clamp(s.chapterIndex + dir, 0, s.book.chapters.length - 1);
+      if (target !== s.chapterIndex) {
+        gotoChapter(s, target, { ratio: 0 });
+        startTTS(s, { autoplay: true }).catch(() => {});
+      }
       return;
     }
     if (event.target.closest('[data-tts-np-open]')) {
@@ -406,6 +452,21 @@ function updateDetachedBar() {
   }
   const play = bar.querySelector('[data-tts-np-play]');
   if (play) play.innerHTML = icon(engine.state === 'playing' ? 'pause' : 'play');
+  const speedBtn = bar.querySelector('[data-tts-np-speed]');
+  if (speedBtn) speedBtn.textContent = `${Number(getPrefs().tts.rate || 1).toFixed(2).replace(/0$/, '')}×`;
+  const sleepBtn = bar.querySelector('[data-tts-np-sleep]');
+  if (sleepBtn) {
+    const snap = getSleepTimer();
+    sleepBtn.classList.toggle('is-active', !!snap);
+    sleepBtn.innerHTML = snap ? `<span>${Math.max(1, Math.ceil(snap.remainingMs / 60000))}m</span>` : icon('moon');
+    sleepBtn.title = snap ? `Sleep timer: ${formatSleepRemaining(snap.remainingMs)} left (tap to change)` : 'Sleep timer';
+  }
+  const progressBar = bar.querySelector('[data-tts-np-progress]');
+  if (progressBar) {
+    const progress = readerTimelineProgress(state);
+    const fraction = progress?.duration > 0 ? clamp(progress.position / progress.duration, 0, 1) : 0;
+    progressBar.style.width = `${fraction * 100}%`;
+  }
   const sub = bar.querySelector('[data-tts-np-sub]');
   if (sub) {
     if (engine.state === 'loading') {

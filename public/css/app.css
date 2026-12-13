@@ -2240,6 +2240,21 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .tts-np-play svg { width: 18px; height: 18px; }
 .tts-np-play:active { transform: scale(.96); }
 .tts-np-stop { flex: none; }
+.tts-np-seek {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 44px; height: 44px; padding: 4px 0 3px; border-radius: 50%; flex: none;
+  border: 1px solid var(--line); background: transparent; color: var(--ink-2);
+  font: inherit; cursor: pointer;
+}
+.tts-np-seek svg { width: 17px; height: 17px; }
+.tts-np-seek span { font-size: 8px; font-weight: 700; line-height: 1.1; }
+.tts-np-seek:hover { border-color: var(--accent); color: var(--accent); }
+.tts-np-nav { flex: none; }
+.tts-np-progress {
+  position: absolute; left: 12px; right: 12px; bottom: 4px;
+  height: 2px; border-radius: 999px; background: var(--line); overflow: hidden;
+}
+.tts-np-progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 
 .storage-breakdown { margin-top: 8px; display: grid; gap: 4px; }
 .storage-row {

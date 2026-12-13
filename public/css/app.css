@@ -2256,6 +2256,10 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 }
 .tts-np-progress i { display: block; height: 100%; width: 0; background: var(--accent); }
 
+.pron-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.pron-row .input { flex: 1; min-width: 0; }
+.pron-row > span { color: var(--ink-3); flex: none; }
+
 .storage-breakdown { margin-top: 8px; display: grid; gap: 4px; }
 .storage-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

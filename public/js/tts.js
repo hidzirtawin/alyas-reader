@@ -6,7 +6,7 @@
 import { getPrefs, setTtsPrefs } from './prefs.js';
 import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
-import { normalizeForSpeech } from './text-normalize.js';
+import { normalizeForSpeech, applyPronunciations } from './text-normalize.js';
 import { processWav, eqPostActive } from './audio-post.js';
 
 const PREFERRED = [
@@ -338,7 +338,7 @@ export function describeVoice() {
 }
 
 export function cleanForSpeech(text = '') {
-  return normalizeForSpeech(text);
+  return applyPronunciations(normalizeForSpeech(text), getPrefs().tts.pronunciations || []);
 }
 
 /* A deliberately simple dialogue test for the two-voice cast: a quoted span
@@ -855,16 +855,14 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
         : Math.max(180000, String(text).length * 500);
       const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0), idleLimit);
       piperSessionVoice = voice.id;
-      // Apply the offline pitch/EQ pass only when the user has moved a post
-      // control; otherwise the raw neural clip is returned untouched.
-      if (eqPostActive(eqState)) {
-        try {
-          const raw = await result.file.arrayBuffer();
-          const processed = processWav(raw, eqState);
-          if (processed) return new Blob([processed], { type: 'audio/wav' });
-        } catch (err) {
-          console.warn('Voice EQ post-processing failed; using raw audio.', err);
-        }
+      // Master every clip (DC removal, high-pass, edge fades, peak
+      // levelling) plus any pitch/EQ the user asked for.
+      try {
+        const raw = await result.file.arrayBuffer();
+        const processed = processWav(raw, eqState);
+        if (processed) return new Blob([processed], { type: 'audio/wav' });
+      } catch (err) {
+        console.warn('Voice post-processing failed; using raw audio.', err);
       }
       return result.file; // WAV Blob
     }, { priority, key });
@@ -1600,8 +1598,18 @@ export class SpeechEngine {
         entry = await this._getAudio(chunk, true, effective);
       } catch (err2) {
         if (token !== this._token) return;
-        this._skipUnreadable(err2 || err);
-        return;
+        // A wedged worker needs a restart, not just a retry: reset the
+        // engine and try once more before giving up on this sentence.
+        try {
+          resetPiperEngine();
+          await new Promise(r => setTimeout(r, 400));
+          if (token !== this._token) return;
+          entry = await this._getAudio(chunk, true, effective);
+        } catch (err3) {
+          if (token !== this._token) return;
+          this._skipUnreadable(err3 || err2 || err);
+          return;
+        }
       }
     }
     if (token !== this._token) return;

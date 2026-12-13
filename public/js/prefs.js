@@ -54,6 +54,7 @@ const DEFAULTS = {
     volume: 0.9,
     autoLanguageVoice: true,
     highlight: true,
+    pronunciations: [],
     sentencePause: 0.15,
     eq: { pitch: 1, depth: 1, tone: 1, semitones: 0, bass: 0, mid: 0, treble: 0, preset: '' },
     cast: { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },

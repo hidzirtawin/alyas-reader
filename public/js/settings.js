@@ -116,6 +116,13 @@ export function renderSettings(app) {
                 <input type="checkbox" id="setAutoLanguage" ${tts.autoLanguageVoice !== false ? 'checked' : ''}>
                 <span class="track"></span><span class="switch-label">Use a matching voice for non-English books</span>
               </label>
+              <div class="divider"></div>
+              <div class="set-label">Pronunciation fixes</div>
+              <div class="set-sub" style="margin-bottom:4px">Respell names the voice gets wrong, e.g. Alya → AH-lee-ah. Applies to Piper and system voices.</div>
+              <div id="pronList">
+                ${(tts.pronunciations || []).map(entry => pronRowHtml(entry)).join('')}
+              </div>
+              <button type="button" class="btn btn-sm" id="addPronunciation" style="margin-top:10px">${icon('plus')} Add a word</button>
               <div style="margin-top:14px"><button class="btn btn-sm" data-preview-voice>${icon('loudhailer')} Hear a sample</button></div>
             </div>
             <p class="hint"><strong>Piper</strong> voices are free and run entirely in this browser. The first use downloads an open voice model (20–115 MB) from Hugging Face, then works offline. No accounts or API keys.</p>
@@ -420,6 +427,20 @@ function onSettingsClick(app, e) {
       .finally(() => { stopProgress(); btn.disabled = false; btn.innerHTML = old; });
     return;
   }
+  if (e.target.closest('#addPronunciation')) {
+    const list = $('#pronList');
+    if (list) {
+      list.insertAdjacentHTML('beforeend', pronRowHtml({}));
+      list.querySelector('.pron-row:last-child .pron-from')?.focus();
+    }
+    return;
+  }
+  const pronRemove = e.target.closest('[data-pron-remove]');
+  if (pronRemove) {
+    pronRemove.closest('.pron-row')?.remove();
+    savePronunciationsFromDom();
+    return;
+  }
   if (e.target.closest('#dyslexiaPreset')) {
     setReaderPrefs(DYSLEXIA_READER);
     renderSettings(app);
@@ -534,7 +555,28 @@ function onSettingsInput(app, e) {
   }
 }
 
+function pronRowHtml(entry = {}) {
+  return `<div class="pron-row">
+    <input class="input pron-from" value="${esc(entry.from || '')}" placeholder="Word as written" aria-label="Word as written" autocomplete="off">
+    <span aria-hidden="true">→</span>
+    <input class="input pron-to" value="${esc(entry.to || '')}" placeholder="How it should sound" aria-label="How it should sound" autocomplete="off">
+    <button type="button" class="icon-btn" data-pron-remove aria-label="Remove pronunciation">${icon('x')}</button>
+  </div>`;
+}
+
+function savePronunciationsFromDom() {
+  const list = [...document.querySelectorAll('#pronList .pron-row')].map(row => ({
+    from: row.querySelector('.pron-from')?.value.trim() || '',
+    to: row.querySelector('.pron-to')?.value.trim() || '',
+  })).filter(entry => entry.from || entry.to);
+  setTtsPrefs({ pronunciations: list });
+}
+
 function onSettingsChange(app, e) {
+  if (e.target.classList?.contains('pron-from') || e.target.classList?.contains('pron-to')) {
+    savePronunciationsFromDom();
+    return;
+  }
   const id = e.target.id;
   if (!id) return;
   if (id === 'setNarration') {

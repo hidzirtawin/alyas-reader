@@ -7,10 +7,13 @@
  *   - pitch shift in semitones (phase-vocoder time-stretch + resample, so
  *     duration is preserved and pitch is decoupled from speed)
  *   - 3-band EQ: bass (low shelf), mid (peaking), treble (high shelf)
+ *   - mastering on every clip: DC removal, 60 Hz high-pass, 15 ms
+ *     edge fades (no clicks between chunks) and peak levelling to
+ *     about -1 dBFS so sentences sit at a consistent level
  *
  * Everything is deterministic and runs on Float32Arrays, so processed clips
- * can be cached by an eq-aware key. When the post settings are neutral it
- * returns null and the caller keeps the original audio untouched.
+ * can be cached by an eq-aware key. Returns null only for audio it
+ * cannot parse; the caller then keeps the original untouched.
  */
 
 function clamp(value, min, max) {
@@ -290,6 +293,43 @@ function runBiquad(x, c) {
   return out;
 }
 
+/* ── mastering ────────────────────────────────────────────────────── */
+
+function removeDc(x) {
+  if (!x.length) return;
+  let mean = 0;
+  for (let i = 0; i < x.length; i++) mean += x[i];
+  mean /= x.length;
+  if (mean === 0) return;
+  for (let i = 0; i < x.length; i++) x[i] -= mean;
+}
+
+function highPass(x, sr, cutoff = 60) {
+  if (x.length < 2 || !(sr > 0)) return;
+  const rc = 1 / (2 * Math.PI * cutoff);
+  const alpha = rc / (rc + 1 / sr);
+  let prevIn = 0;
+  let prevOut = 0;
+  for (let i = 0; i < x.length; i++) {
+    const inp = x[i];
+    const out = alpha * (prevOut + inp - prevIn);
+    x[i] = out;
+    prevIn = inp;
+    prevOut = out;
+  }
+}
+
+function applyFades(x, sr) {
+  const len = x.length;
+  const fade = Math.min(Math.round(sr * 0.015), Math.floor(len / 4));
+  if (fade <= 0) return;
+  for (let i = 0; i < fade; i++) {
+    const gain = 0.5 * (1 - Math.cos((Math.PI * i) / fade));
+    x[i] *= gain;
+    x[len - 1 - i] *= gain;
+  }
+}
+
 /* ── public API ──────────────────────────────────────────────────── */
 
 export function eqPostActive(eq) {
@@ -305,18 +345,33 @@ export function processWav(arrayBuffer, { semitones = 0, bass = 0, mid = 0, treb
   const b = clamp(Number(bass) || 0, -24, 24);
   const m = clamp(Number(mid) || 0, -24, 24);
   const t = clamp(Number(treble) || 0, -24, 24);
-  if (Math.abs(semis) < 0.01 && Math.abs(b) < 0.01 && Math.abs(m) < 0.01 && Math.abs(t) < 0.01) return null;
 
   const wav = parseWav(arrayBuffer);
   if (!wav) return null;
   const sr = wav.sampleRate;
   const data = wav.data.map(ch => {
-    let s = ch;
+    let s = new Float32Array(ch);
+    removeDc(s);
+    highPass(s, sr, 60);
     if (Math.abs(semis) >= 0.01) s = shiftPitch(s, semis);
     if (Math.abs(b) >= 0.01) s = runBiquad(s, rbjCoef('lowShelf', sr, 250, 0.7, b));
     if (Math.abs(m) >= 0.01) s = runBiquad(s, rbjCoef('peaking', sr, 1100, 0.9, m));
     if (Math.abs(t) >= 0.01) s = runBiquad(s, rbjCoef('highShelf', sr, 3500, 0.7, t));
+    applyFades(s, sr);
     return s;
   });
+  // Level the clip peak to about -1 dBFS (boosting quiet clips by at
+  // most +12 dB) so consecutive sentences don't jump in volume.
+  let peak = 0;
+  for (const ch of data) {
+    for (let i = 0; i < ch.length; i++) peak = Math.max(peak, Math.abs(ch[i]));
+  }
+  if (peak > 0.001) {
+    const target = 0.89;
+    const gain = peak < target ? Math.min(3.981, target / peak) : target / peak;
+    if (Math.abs(gain - 1) > 0.001) {
+      for (const ch of data) for (let i = 0; i < ch.length; i++) ch[i] *= gain;
+    }
+  }
   return encodeWavPcm16(sr, data);
 }

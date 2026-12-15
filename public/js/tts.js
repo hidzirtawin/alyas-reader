@@ -1,6 +1,5 @@
 /* Narration engine.
    - piper: free, offline neural voices running in this browser
-   - system: the operating system's installed voices
    - narration can be disabled entirely in preferences. */
 
 import { getPrefs, setTtsPrefs } from './prefs.js';
@@ -8,44 +7,6 @@ import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
 import { normalizeForSpeech, applyPronunciations } from './text-normalize.js';
 import { processWav, eqPostActive } from './audio-post.js';
-
-const PREFERRED = [
-  'samantha', 'ava', 'serena', 'daniel', 'karen', 'moira', 'tessa', 'alex',
-  'google us english', 'google uk english female', 'aria', 'jenny', 'guy', 'sonia',
-];
-
-/* ── System voices ───────────────────────────────────────────────── */
-export function englishVoices() {
-  if (!('speechSynthesis' in window)) return [];
-  let voices = [];
-  try { voices = speechSynthesis.getVoices() || []; } catch {}
-  return voices
-    .filter(v => /^en([-_]|$)/i.test(v.lang || ''))
-    .map(v => {
-      const name = v.name || '';
-      let score = 0;
-      if (/^en[-_]US/i.test(v.lang)) score += 4;
-      else if (/^en[-_]GB/i.test(v.lang)) score += 3;
-      else score += 2;
-      if (/natural|premium|enhanced|neural/i.test(name)) score += 8;
-      if (PREFERRED.some(p => name.toLowerCase().includes(p))) score += 5;
-      if (v.localService) score += 1;
-      if (/compact|eloquence/i.test(name)) score -= 2;
-      return { voice: v, score };
-    })
-    .sort((a, b) => b.score - a.score || a.voice.name.localeCompare(b.voice.name))
-    .map(x => x.voice);
-}
-
-export function findVoice(uri) {
-  if (!uri) return null;
-  const all = (() => { try { return speechSynthesis.getVoices() || []; } catch { return []; } })();
-  return all.find(v => v.voiceURI === uri) || null;
-}
-
-export function defaultVoiceURI() {
-  return englishVoices()[0]?.voiceURI || '';
-}
 
 /* ── Piper voices ───────────────────────────────────────────────── */
 /* Fast voices plus the LibriVox audiobook voice, from rhasspy/piper-voices.
@@ -322,19 +283,15 @@ export function piperSpeakerName(voice, speaker = 0) {
 export function describeVoice() {
   const tts = getPrefs().tts;
   if (!tts.enabled) return 'Silent reading';
-  if (tts.provider === 'piper') {
-    const v = piperVoiceById(tts.piperVoice);
-    const sp = piperSpeakerName(v, tts.piperSpeaker);
-    const cast = tts.cast;
-    const casted = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
-    if (casted) {
-      const distinct = new Set([tts.piperSpeaker, cast.dialogueSpeaker, ...(cast.characters || []).map(ch => ch.speaker)]).size;
-      return `Piper · ${v.name}${sp ? ` · ${sp}` : ''} · ${distinct || 2} voices`;
-    }
-    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
+  const v = piperVoiceById(tts.piperVoice);
+  const sp = piperSpeakerName(v, tts.piperSpeaker);
+  const cast = tts.cast;
+  const casted = cast?.enabled && cast.voiceId === v.id && v.num_speakers > 1;
+  if (casted) {
+    const distinct = new Set([tts.piperSpeaker, cast.dialogueSpeaker, ...(cast.characters || []).map(ch => ch.speaker)]).size;
+    return `Piper · ${v.name}${sp ? ` · ${sp}` : ''} · ${distinct || 2} voices`;
   }
-  const v = findVoice(tts.voiceURI) || englishVoices()[0];
-  return v ? `System · ${v.name}` : 'System voice';
+  return `Piper · ${v.name}${sp ? ` · ${sp}` : ''}`;
 }
 
 export function cleanForSpeech(text = '') {
@@ -1134,10 +1091,9 @@ export class SpeechEngine {
     this._wakeLock = null;
     this._errorStreak = 0;
 
-    this._onVoices = () => {
-      window.dispatchEvent(new CustomEvent('lumen:voices'));
-    };
-    try { speechSynthesis.addEventListener?.('voiceschanged', this._onVoices); } catch {}
+    this._lockTimer = null;
+    this._hiddenAt = 0;
+    this._hiddenProvider = '';
     this._onVisibility = () => {
       if (document.visibilityState === 'hidden') {
         // Screen locking: top up the ahead-buffer right now, before the
@@ -1146,8 +1102,19 @@ export class SpeechEngine {
         if (this.state === 'playing' || this.state === 'loading') {
           try { this._prefetch(this.index, this._chunkIndex + 1, this._lookahead() * 3); } catch {}
         }
+        // If the phone stays locked for a minute, make sure narration is
+        // on the Piper voice (which keeps playing locked) permanently.
+        this._hiddenAt = Date.now();
+        this._hiddenProvider = getPrefs().tts.provider || '';
+        clearTimeout(this._lockTimer);
+        this._lockTimer = setTimeout(() => this._ensurePiperAfterLock(), 60000);
         return;
       }
+      clearTimeout(this._lockTimer);
+      this._lockTimer = null;
+      const lockedLong = this._hiddenAt > 0 && Date.now() - this._hiddenAt >= 60000 && this._hiddenProvider === 'system';
+      this._hiddenAt = 0;
+      this._hiddenProvider = '';
       if (this.state === 'loading') this._chunkStartedAt = Date.now();
       this._stalledAt = 0;
       this._requestWakeLock();
@@ -1161,6 +1128,7 @@ export class SpeechEngine {
       }
       // If the OS killed playback while we were away, pick the book back up.
       if (this._wantPlaying && this.state === 'idle' && this.sentences.length) this.play();
+      if (lockedLong) this._ensurePiperAfterLock();
     };
     document.addEventListener('visibilitychange', this._onVisibility);
     this._onAppResume = () => {
@@ -1226,7 +1194,7 @@ export class SpeechEngine {
 
   get total() { return this.sentences.length; }
   get current() { return this.sentences[this.index] || null; }
-  get provider() { return getPrefs().tts.provider; }
+  get provider() { return 'piper'; }
   get enabled() { return getPrefs().tts.enabled; }
 
   /* ── loading ─────────────────────────────────────────────────── */
@@ -1251,10 +1219,7 @@ export class SpeechEngine {
     if (!this.sentences.length) return;
     unlockAudio();
     if (this.state === 'paused') {
-      if (this.provider === 'system') {
-        this._setPlaying();
-        this._speakSystemChunk();
-      } else {
+      {
         const audio = this._audio;
         if (audio && !audio.ended && this._playingUrl === audio.src) {
           // Re-arm the events with a fresh token, then continue the same media
@@ -1327,12 +1292,8 @@ export class SpeechEngine {
     this._pauseTimer = null;
     this._pendingAdvance = null;
     this._stopKeepAlive();
-    if (this.provider === 'system') {
-      try { speechSynthesis.cancel(); } catch {}
-    } else {
-      if (this._audio) {
-        try { this._audio.pause(); } catch {}
-      }
+    if (this._audio) {
+      try { this._audio.pause(); } catch {}
     }
     this._setState('paused');
     this._releaseWakeLock();
@@ -1398,7 +1359,7 @@ export class SpeechEngine {
   setRate(rate) {
     setTtsPrefs({ rate });
     const r = Math.max(0.5, Math.min(2, Number(rate) || 1));
-    if (this.provider !== 'system' && this._audio) {
+    if (this._audio) {
       try { this._audio.playbackRate = r; } catch {}
     }
   }
@@ -1418,7 +1379,6 @@ export class SpeechEngine {
     let local = this._seekFraction ?? this._chunkSeekFraction ?? 0;
     const clip = this._getClipProgress();
     if (clip) local = clip.position / clip.duration;
-    if (this.provider === 'system' && Number.isFinite(this._systemChunkFraction)) local = this._systemChunkFraction;
     const before = units.slice(0, this._chunkIndex).reduce((sum, value) => sum + value, 0);
     return Math.max(0, Math.min(1, (before + units[this._chunkIndex] * local) / total));
   }
@@ -1454,7 +1414,6 @@ export class SpeechEngine {
 
   destroy() {
     this.stop();
-    try { speechSynthesis.removeEventListener?.('voiceschanged', this._onVoices); } catch {}
     document.removeEventListener('visibilitychange', this._onVisibility);
     window.removeEventListener('lumen:narration-resume', this._onAppResume);
     clearInterval(this._watchdog);
@@ -1475,7 +1434,6 @@ export class SpeechEngine {
     this._chunks = [];
     this._chunkIndex = 0;
     this._chunkSeekFraction = null;
-    this._systemChunkFraction = null;
     this._completed = false;
     this.index = i;
     const sentence = this.sentences[i];
@@ -1511,7 +1469,7 @@ export class SpeechEngine {
     this._seekFraction = null;
     this._chunkIndex = 0;
     this._chunkSeekFraction = null;
-    if (seekFraction != null && this.provider !== 'system') {
+    if (seekFraction != null) {
       const chunkUnits = this._chunks.map(speechUnits);
       const totalUnits = chunkUnits.reduce((sum, units) => sum + units, 0) || 1;
       let targetUnits = seekFraction * totalUnits;
@@ -1529,52 +1487,12 @@ export class SpeechEngine {
   _speakChunk() {
     if (!this._chunks.length) { this._advanceSentence(); return; }
     const chunk = this._chunks[this._chunkIndex];
-    if (this.provider === 'system') this._speakSystemChunk(chunk);
-    else {
+    {
       this._speakAudioChunk(chunk);
       // Keep the buffer full while this chunk plays: the rest of the current
       // sentence first, then as many following sentences as the budget allows.
       this._prefetch(this.index, this._chunkIndex + 1);
     }
-  }
-
-  _speakSystemChunk(chunkOverride) {
-    const chunk = chunkOverride || this._chunks[this._chunkIndex];
-    if (!chunk) { this._advanceSentence(); return; }
-    const prefs = getPrefs().tts;
-    if (!('speechSynthesis' in window)) {
-      this._fail('This browser does not support speech synthesis. Try Safari, Chrome or Edge.');
-      return;
-    }
-    try { speechSynthesis.cancel(); } catch {}
-
-    const token = ++this._token;
-    const utter = new SpeechSynthesisUtterance(chunk);
-    this._systemChunkFraction = 0;
-    const voice = findVoice(prefs.voiceURI) || englishVoices()[0] || null;
-    if (voice) { utter.voice = voice; utter.lang = voice.lang; }
-    utter.rate = clampNum(prefs.rate, 0.5, 2);
-    utter.pitch = clampNum(prefs.pitch, 0, 2);
-    utter.volume = clampNum(prefs.volume ?? 0.9, 0, 1);
-
-    utter.onend = () => {
-      if (token !== this._token) return;
-      this._systemChunkFraction = 1;
-      this._advanceChunk();
-    };
-    utter.onboundary = event => {
-      if (token !== this._token || !Number.isFinite(event.charIndex)) return;
-      this._systemChunkFraction = Math.max(0, Math.min(1, event.charIndex / Math.max(1, chunk.length)));
-    };
-    utter.onerror = e => {
-      if (token !== this._token) return;
-      if (['canceled', 'interrupted', 'not-allowed'].includes(e.error)) return;
-      this._fail(`Speech stopped: ${e.error || 'unknown error'}`);
-    };
-    setTimeout(() => {
-      if (token !== this._token) return;
-      try { speechSynthesis.speak(utter); } catch (e) { this._fail(e.message); }
-    }, 20);
   }
 
   /* Narration uses one media element for every clip. Unlike Web Audio, the
@@ -2001,6 +1919,17 @@ export class SpeechEngine {
   }
 
   /* ── wake lock ───────────────────────────────────────────────── */
+  /* After a long lock, guarantee narration is on Piper (permanently):
+     device voices pause when the screen locks, Piper clips do not. */
+  _ensurePiperAfterLock() {
+    if (getPrefs().tts.provider === 'piper' && this.provider === 'piper') return;
+    setTtsPrefs({ provider: 'piper' });
+    try { if ('speechSynthesis' in window) speechSynthesis.cancel(); } catch {}
+    if (this.sentences.length && this._wantPlaying) {
+      try { this._startSentence(this.index, { autoplay: true }); } catch {}
+    }
+  }
+
   /* Media elements must live in the document: iOS/Android only keep
      reliably playing (and show lock-screen controls for) media that is
      attached to the page while the screen is locked. */
@@ -2095,19 +2024,6 @@ export async function previewSpeech(tts, text = 'This is how I’ll read your bo
   const token = previewToken;
   if (!tts.enabled) return;
   configureAudioSession();
-
-  if (tts.provider === 'system') {
-    unlockAudio();
-    if (!('speechSynthesis' in window)) throw new Error('Speech synthesis is not available in this browser.');
-    const utter = new SpeechSynthesisUtterance(text);
-    const voice = findVoice(tts.voiceURI) || englishVoices()[0] || null;
-    if (voice) { utter.voice = voice; utter.lang = voice.lang; }
-    utter.rate = clampNum(tts.rate, 0.5, 2);
-    utter.pitch = clampNum(tts.pitch, 0, 2);
-    utter.volume = clampNum(tts.volume ?? 0.9, 0, 1);
-    speechSynthesis.speak(utter);
-    return;
-  }
 
   // Unlock audio inside the tap, before the long generation. Web Audio
   // survives the async gap; the media element is only a fallback.

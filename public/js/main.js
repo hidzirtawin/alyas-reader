@@ -222,14 +222,6 @@ function isEditable(node) {
   return node && ['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName);
 }
 
-/* ── Voices availability ─────────────────────────────────────────── */
-if ('speechSynthesis' in window) {
-  try { speechSynthesis.getVoices(); } catch {}
-  try {
-    speechSynthesis.addEventListener?.('voiceschanged', () => window.dispatchEvent(new CustomEvent('lumen:voices')));
-  } catch {}
-}
-
 /* ── Build & updates ─────────────────────────────────────────────── */
 const BUILD = document.querySelector('meta[name="app-build"]')?.content || 'dev';
 app.build = BUILD;

@@ -168,6 +168,9 @@ export function getPrefs() {
 
 export function savePrefs(patch, { silent = false } = {}) {
   prefs = merge(prefs, patch);
+  // Piper is the only narration engine now; migrate any legacy
+  // system-voice setting instead of persisting it again.
+  if (prefs.tts && prefs.tts.provider !== 'piper') prefs.tts.provider = 'piper';
   try { localStorage.setItem(KEY, JSON.stringify(prefs)); } catch {}
   applyPrefs();
   if (!silent) listeners.forEach(fn => fn(prefs));

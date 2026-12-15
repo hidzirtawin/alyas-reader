@@ -132,7 +132,7 @@ export function renderSettings(app) {
               </label>
               <div class="divider"></div>
               <div class="set-label">Pronunciation fixes</div>
-              <div class="set-sub" style="margin-bottom:4px">Respell names the voice gets wrong, e.g. Alya → AH-lee-ah. Applies to Piper and system voices.</div>
+              <div class="set-sub" style="margin-bottom:4px">Respell names the voice gets wrong, e.g. Alya → AH-lee-ah. Applies to Piper voices.</div>
               <div id="pronList">
                 ${(tts.pronunciations || []).map(entry => pronRowHtml(entry)).join('')}
               </div>

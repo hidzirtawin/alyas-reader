@@ -1139,7 +1139,15 @@ export class SpeechEngine {
     };
     try { speechSynthesis.addEventListener?.('voiceschanged', this._onVoices); } catch {}
     this._onVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState === 'hidden') {
+        // Screen locking: top up the ahead-buffer right now, before the
+        // OS suspends timers and synthesis workers, so narration can
+        // keep playing from generated clips while the phone is locked.
+        if (this.state === 'playing' || this.state === 'loading') {
+          try { this._prefetch(this.index, this._chunkIndex + 1, this._lookahead() * 3); } catch {}
+        }
+        return;
+      }
       if (this.state === 'loading') this._chunkStartedAt = Date.now();
       this._stalledAt = 0;
       this._requestWakeLock();
@@ -1147,6 +1155,10 @@ export class SpeechEngine {
         try { sharedAudioCtx.resume(); } catch {}
       }
       this._runPendingAdvance();
+      // If the OS paused the current clip while locked, resume it at once.
+      if (this.state === 'playing' && this._audio && this._audio.paused && !this._audio.ended) {
+        this._audio.play().catch(() => {});
+      }
       // If the OS killed playback while we were away, pick the book back up.
       if (this._wantPlaying && this.state === 'idle' && this.sentences.length) this.play();
     };
@@ -1284,7 +1296,7 @@ export class SpeechEngine {
   _primeAudio() {
     if (this.provider !== 'piper') return;
     this._startKeepAlive();
-    if (!this._audioEl) this._audioEl = new Audio();
+    if (!this._audioEl) this._mediaElement();
     if (this._primed) return;
     const audio = this._audioEl;
     this._primed = true;
@@ -1631,7 +1643,7 @@ export class SpeechEngine {
     if (token !== this._token) return;
 
     const prefs = getPrefs().tts;
-    const audio = this._audioEl || (this._audioEl = new Audio());
+    const audio = this._mediaElement();
     try { audio.pause(); } catch {}
     audio.onended = null;
     audio.onerror = null;
@@ -1943,11 +1955,11 @@ export class SpeechEngine {
     return promise;
   }
 
-  _prefetch(sentenceIndex, fromChunk = 0) {
+  _prefetch(sentenceIndex, fromChunk = 0, budgetOverride = 0) {
     if (this.provider !== 'piper') return;
     // Fill the buffer from the current position forward. Jobs yield to the
     // chunk being spoken, and cached clips are skipped without spending budget.
-    const budget = this._lookahead();
+    const budget = budgetOverride || this._lookahead();
     let pending = 0;
     for (const { text, voice } of this._chunkList(sentenceIndex, fromChunk, budget * 3)) {
       if (pending >= budget) break;
@@ -1989,6 +2001,21 @@ export class SpeechEngine {
   }
 
   /* ── wake lock ───────────────────────────────────────────────── */
+  /* Media elements must live in the document: iOS/Android only keep
+     reliably playing (and show lock-screen controls for) media that is
+     attached to the page while the screen is locked. */
+  _mediaElement() {
+    if (this._audioEl) return this._audioEl;
+    const el = document.createElement('audio');
+    el.preload = 'auto';
+    el.setAttribute('playsinline', '');
+    el.setAttribute('aria-hidden', 'true');
+    el.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;bottom:0';
+    document.body.appendChild(el);
+    this._audioEl = el;
+    return el;
+  }
+
   _startKeepAlive() {
     if (this.provider !== 'piper') return;
     if (!this._keepAlive) {
@@ -1996,6 +2023,9 @@ export class SpeechEngine {
       audio.loop = true;
       audio.volume = 0.0001;
       audio.setAttribute('playsinline', '');
+      audio.setAttribute('aria-hidden', 'true');
+      audio.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;bottom:0';
+      document.body.appendChild(audio);
       this._keepAlive = audio;
     }
     if (this._keepAlive.paused) this._keepAlive.play().catch(() => {});

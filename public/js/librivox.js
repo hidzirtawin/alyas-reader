@@ -899,9 +899,22 @@ async function downloadAllSections() {
 
 function ensureAudio() {
   if (state.audio) return state.audio;
-  const audio = new Audio();
+  // Attached to the document (invisibly) so iOS/Android keep it playing
+  // with lock-screen controls while the phone is locked.
+  const audio = document.createElement('audio');
   audio.preload = 'auto';
   audio.setAttribute('playsinline', '');
+  audio.setAttribute('aria-hidden', 'true');
+  audio.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;bottom:0';
+  document.body.appendChild(audio);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    // The OS may have paused the stream while locked; resume promptly.
+    if (state.wantPlay && !state.stopping && audio.paused && !audio.ended && audio.src) {
+      audio.play().catch(() => scheduleResume(300));
+    }
+    syncUi();
+  });
   audio.addEventListener('timeupdate', onTimeUpdate);
   audio.addEventListener('durationchange', syncUi);
   audio.addEventListener('play', syncUi);

@@ -442,6 +442,8 @@ function startDetachedTTSBar(state) {
   const stopFn = () => stopDetachedTTS();
   detachedTTS = { state, bar, stopFn, timer: setInterval(updateDetachedBar, 500) };
   if (state.app) state.app.stopTTS = stopFn;
+  // Keep lock-screen controls/metadata live for the detached narration.
+  try { updateMediaSession(state); } catch {}
   updateDetachedBar();
   toast('Narration keeps playing in the background.', 'info');
 }

@@ -2,8 +2,9 @@
 
 import { db } from './db.js';
 import { toast, coverHTML } from './ui.js';
+import { editHighlight } from './reader.js';
 import {
-  $, esc, icon, formatRelative,
+  $, esc, icon, formatRelative, downloadBlob, formatDate,
 } from './util.js';
 
 export function renderMarks(app) {
@@ -13,7 +14,13 @@ export function renderMarks(app) {
   const bookmarks = [...(app.bookmarks || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const highlights = [...(app.highlights || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const items = tab === 'bookmarks' ? bookmarks : highlights;
-  const groups = groupByBook(items, app);
+  const query = (app.marksQuery || '').trim().toLowerCase();
+  const activeTag = app.marksTag || '';
+  const visible = tab === 'highlights' && (query || activeTag)
+    ? items.filter(h => matchesFilter(h, query, activeTag))
+    : items;
+  const groups = groupByBook(visible, app);
+  const allTags = collectTags(highlights);
 
   view.innerHTML = `
     <div class="page-head">
@@ -21,6 +28,11 @@ export function renderMarks(app) {
         <h2>Marks &amp; notes</h2>
         <p>Every bookmark and highlighted passage, kept on this device.</p>
       </div>
+      ${tab === 'highlights' && highlights.length ? `
+        <div class="page-head-actions">
+          <button class="btn btn-sm" data-export-marks="md">${icon('download')} Markdown</button>
+          <button class="btn btn-sm" data-export-marks="csv">${icon('download')} CSV</button>
+        </div>` : ''}
     </div>
     <div class="tabs" role="tablist">
       <button role="tab" data-marks-tab="bookmarks" class="${tab === 'bookmarks' ? 'is-active' : ''}">
@@ -30,10 +42,35 @@ export function renderMarks(app) {
         ${icon('highlighter')} Highlights <span class="tcount">${highlights.length}</span>
       </button>
     </div>
-    ${groups.length ? groups.map(g => groupMarkup(app, g, tab)).join('') : emptyMarkup(tab)}
+    ${tab === 'highlights' && highlights.length ? `
+      <div class="mark-tools">
+        <label class="mark-search">
+          ${icon('search')}
+          <input class="input" id="marksSearch" type="search" placeholder="Search highlight text, notes or chapters…"
+            value="${esc(app.marksQuery || '')}" aria-label="Search highlights">
+        </label>
+        ${allTags.length ? `
+          <div class="mark-tagrow" role="group" aria-label="Filter by tag">
+            <button class="tag-chip ${!activeTag ? 'is-active' : ''}" data-mark-tag="">All</button>
+            ${allTags.map(t => `
+              <button class="tag-chip ${activeTag === t.tag ? 'is-active' : ''}" data-mark-tag="${esc(t.tag)}">
+                ${esc(t.tag)} <span class="tag-n">${t.count}</span>
+              </button>`).join('')}
+          </div>` : ''}
+      </div>` : ''}
+    ${groups.length ? groups.map(g => groupMarkup(app, g, tab)).join('')
+      : (tab === 'highlights' && (query || activeTag) ? noResultsMarkup() : emptyMarkup(tab))}
   `;
 
   view.onclick = e => onMarksClick(app, e, tab);
+  view.oninput = e => {
+    if (e.target.id !== 'marksSearch') return;
+    app.marksQuery = e.target.value;
+    const pos = e.target.selectionStart;
+    renderMarks(app);
+    const input = $('#marksSearch');
+    if (input) { input.focus(); try { input.setSelectionRange(pos, pos); } catch {} }
+  };
   view.onkeydown = e => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     if (e.target.closest('button')) return;
@@ -44,6 +81,22 @@ export function renderMarks(app) {
     try { target = JSON.parse(row.dataset.target || '{}'); } catch {}
     app.openBook(row.dataset.book, target);
   };
+}
+
+function matchesFilter(h, query, tag) {
+  if (tag && !(h.tags || []).includes(tag)) return false;
+  if (!query) return true;
+  const hay = [h.text, h.note, h.chapterTitle, ...(h.tags || [])].join(' ').toLowerCase();
+  return hay.includes(query);
+}
+
+function collectTags(highlights) {
+  const counts = new Map();
+  for (const h of highlights) {
+    for (const t of h.tags || []) counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([tag, count]) => ({ tag, count }));
 }
 
 function groupByBook(items, app) {
@@ -114,8 +167,10 @@ function highlightRow(item, book) {
         </div>
         <div class="mark-text">${esc(item.text || '')}</div>
         ${item.note ? `<div class="mark-note">${esc(item.note)}</div>` : ''}
+        ${(item.tags || []).length ? `<div class="hl-tags">${item.tags.map(t => `<button class="tag-chip" data-mark-tag="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
       </div>
       <div class="mark-actions">
+        <button class="icon-btn" data-edit-highlight="${esc(item.id)}" aria-label="Edit note and tags" title="Edit note and tags">${icon('edit')}</button>
         <button class="icon-btn" data-delete-highlight="${esc(item.id)}" aria-label="Delete highlight" title="Delete highlight">${icon('trash')}</button>
       </div>
     </div>`;
@@ -128,6 +183,16 @@ function hlColor(color) {
     sky: 'color-mix(in srgb, #7fafd4 60%, transparent)',
     rose: 'color-mix(in srgb, #e0909d 60%, transparent)',
   }[color] || 'color-mix(in srgb, #e9b94c 60%, transparent)';
+}
+
+function noResultsMarkup() {
+  return `
+    <div class="empty-list">
+      <div class="eico">${icon('search')}</div>
+      <h3>No highlights match</h3>
+      <p>Try different words, or clear the tag filter to see everything again.</p>
+      <button class="btn" style="margin-top:16px" data-clear-filters>${icon('reset')} Clear filters</button>
+    </div>`;
 }
 
 function emptyMarkup(tab) {
@@ -143,6 +208,27 @@ function emptyMarkup(tab) {
 }
 
 function onMarksClick(app, e, tab) {
+  const tagBtn = e.target.closest('[data-mark-tag]');
+  if (tagBtn) {
+    e.stopPropagation();
+    const tag = tagBtn.dataset.markTag;
+    // Clicking an active filter clears it; any other chip selects that tag.
+    app.marksTag = (!tag || app.marksTag === tag) ? '' : tag;
+    renderMarks(app);
+    return;
+  }
+  if (e.target.closest('[data-clear-filters]')) {
+    app.marksQuery = '';
+    app.marksTag = '';
+    renderMarks(app);
+    return;
+  }
+  const exportBtn = e.target.closest('[data-export-marks]');
+  if (exportBtn) {
+    e.stopPropagation();
+    exportHighlights(app, exportBtn.dataset.exportMarks);
+    return;
+  }
   const tabBtn = e.target.closest('[data-marks-tab]');
   if (tabBtn) {
     app.marksTab = tabBtn.dataset.marksTab;
@@ -164,6 +250,14 @@ function onMarksClick(app, e, tab) {
   if (delHl) {
     e.stopPropagation();
     deleteHighlight(app, delHl.dataset.deleteHighlight);
+    return;
+  }
+
+  const editHl = e.target.closest('[data-edit-highlight]');
+  if (editHl) {
+    e.stopPropagation();
+    const rec = (app.highlights || []).find(h => h.id === editHl.dataset.editHighlight);
+    if (rec) editHighlight(app, rec, () => renderMarks(app));
     return;
   }
 
@@ -220,4 +314,65 @@ async function deleteHighlight(app, id) {
       toast('Highlight restored', 'ok');
     },
   });
+}
+
+/* ── Export ──────────────────────────────────────────────────────── */
+
+function exportRows(app) {
+  const query = (app.marksQuery || '').trim().toLowerCase();
+  const tag = app.marksTag || '';
+  const rows = [...(app.highlights || [])].sort((a, b) => (a.bookId || '').localeCompare(b.bookId || '')
+    || (a.chapterIndex ?? 0) - (b.chapterIndex ?? 0) || (a.offset ?? 0) - (b.offset ?? 0));
+  return query || tag ? rows.filter(h => matchesFilter(h, query, tag)) : rows;
+}
+
+function exportHighlights(app, format) {
+  try {
+    const rows = exportRows(app);
+    if (!rows.length) { toast('Nothing to export', 'info'); return; }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const bookOf = id => app.books.find(b => b.id === id);
+
+    if (format === 'csv') {
+      const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [['book', 'author', 'chapter', 'colour', 'text', 'note', 'tags', 'highlighted_on']
+        .map(cell).join(',')];
+      for (const h of rows) {
+        const book = bookOf(h.bookId);
+        lines.push([
+          book?.title || '', book?.author || '', h.chapterTitle || '', h.color || '',
+          h.text || '', h.note || '', (h.tags || []).join('; '),
+          h.createdAt ? new Date(h.createdAt).toISOString().slice(0, 10) : '',
+        ].map(cell).join(','));
+      }
+      downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }),
+        `alyas-reader-highlights-${stamp}.csv`);
+    } else {
+      const byBook = new Map();
+      for (const h of rows) {
+        if (!byBook.has(h.bookId)) byBook.set(h.bookId, []);
+        byBook.get(h.bookId).push(h);
+      }
+      const parts = [`# Highlights — exported ${stamp}`, ''];
+      for (const [bookId, items] of byBook) {
+        const book = bookOf(bookId);
+        parts.push(`## ${book?.title || 'Untitled'}${book?.author ? ` — ${book.author}` : ''}`, '');
+        for (const h of items) {
+          const where = [h.chapterTitle, h.createdAt ? formatDate(h.createdAt) : '']
+            .filter(Boolean).join(' · ');
+          parts.push(`> ${h.text.replace(/\n+/g, ' ')}`, '');
+          if (h.note) parts.push(`**Note:** ${h.note}`, '');
+          const meta = [...(h.tags || []).map(t => `#${t}`), where].filter(Boolean).join(' · ');
+          if (meta) parts.push(`*${meta}*`, '');
+          parts.push('');
+        }
+      }
+      downloadBlob(new Blob([parts.join('\n')], { type: 'text/markdown;charset=utf-8' }),
+        `alyas-reader-highlights-${stamp}.md`);
+    }
+    const filtered = rows.length !== (app.highlights || []).length;
+    toast(`Exported ${rows.length} highlight${rows.length === 1 ? '' : 's'}${filtered ? ' (filtered)' : ''}`, 'ok');
+  } catch (err) {
+    toast(err.message || 'Could not export.', 'err');
+  }
 }

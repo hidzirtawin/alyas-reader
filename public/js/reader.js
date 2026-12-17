@@ -1798,7 +1798,7 @@ async function handleSelectionAction(state, e) {
   }
 }
 
-async function createHighlightFromSelection(state, color, note, snapshotOverride = null) {
+async function createHighlightFromSelection(state, color, note, snapshotOverride = null, tags = []) {
   const snapshot = snapshotOverride || state.pendingSel;
   if (!snapshot) return;
   const map = buildTextMap(state.article);
@@ -1815,6 +1815,7 @@ async function createHighlightFromSelection(state, color, note, snapshotOverride
     text: snapshot.text,
     color: color || 'amber',
     note: note || '',
+    tags: normalizeTags(tags),
     offset,
     createdAt: Date.now(),
   };
@@ -1837,11 +1838,32 @@ async function createHighlightFromSelection(state, color, note, snapshotOverride
   return rec;
 }
 
-function openNoteDialog(state, { color = 'amber', existing = null } = {}) {
+function normalizeTags(tags) {
+  const out = [];
+  for (const raw of tags || []) {
+    const t = String(raw).trim().replace(/^#/, '').slice(0, 28);
+    if (t && !out.includes(t) && out.length < 12) out.push(t);
+  }
+  return out;
+}
+
+/* Edit a highlight's note, colour and tags from outside the reader
+   (e.g. the Marks & notes list). */
+export function editHighlight(app, rec, onSaved = null) {
+  if (!rec) return null;
+  const state = { app, article: null, pendingSel: null, destroyed: false };
+  return openNoteDialog(state, { existing: rec, onSaved });
+}
+
+function openNoteDialog(state, { color = 'amber', existing = null, onSaved = null } = {}) {
   if (!existing && !state.pendingSel) return;
   const snapshot = existing ? null : state.pendingSel;
   const text = existing?.text || snapshot.text;
   let chosen = existing?.color || color;
+  let chosenTags = [...(existing?.tags || [])];
+  // Offer tags already used anywhere so annotations stay consistent.
+  const knownTags = [...new Set((state.app?.highlights || []).flatMap(h => h.tags || []))]
+    .sort((a, b) => a.localeCompare(b));
 
   const body = document.createElement('div');
   body.innerHTML = `
@@ -1857,7 +1879,28 @@ function openNoteDialog(state, { color = 'amber', existing = null } = {}) {
         <label for="noteText">Your note <span class="dim" style="font-weight:400">· optional</span></label>
         <textarea class="input" id="noteText" rows="4" placeholder="A thought to keep with this passage…">${esc(existing?.note || '')}</textarea>
       </div>
+      <div class="field">
+        <label for="noteTagInput">Tags <span class="dim" style="font-weight:400">· optional · press Enter to add</span></label>
+        <div class="note-tags" data-note-tags></div>
+        <input class="input" id="noteTagInput" placeholder="e.g. favourite, research, quote…" autocomplete="off">
+      </div>
     </div>`;
+
+  const renderTags = () => {
+    const wrap = body.querySelector('[data-note-tags]');
+    const pool = [...new Set([...knownTags, ...chosenTags])];
+    wrap.innerHTML = pool.length || chosenTags.length
+      ? pool.map(t => `<button type="button" class="tag-chip ${chosenTags.includes(t) ? 'is-active' : ''}" data-tag-chip="${esc(t)}">${esc(t)}</button>`).join('')
+      : '<span class="dim" style="font-size:11.5px">No tags yet.</span>';
+    wrap.querySelectorAll('[data-tag-chip]').forEach(btn => {
+      btn.onclick = () => {
+        const t = btn.dataset.tagChip;
+        chosenTags = chosenTags.includes(t) ? chosenTags.filter(x => x !== t) : [...chosenTags, t];
+        renderTags();
+      };
+    });
+  };
+  renderTags();
   const foot = document.createElement('div');
   foot.style.cssText = 'display:flex;gap:9px;width:100%;justify-content:flex-end';
   foot.innerHTML = `<button class="btn" data-cancel>Cancel</button><button class="btn btn-primary" data-save>Save</button>`;
@@ -1876,19 +1919,39 @@ function openNoteDialog(state, { color = 'amber', existing = null } = {}) {
           });
         };
       });
+      const tagInput = body.querySelector('#noteTagInput');
+      const addTypedTag = () => {
+        const typed = normalizeTags([tagInput.value.replace(/[,;]+$/, '')]);
+        if (typed.length) {
+          for (const t of typed) if (!chosenTags.includes(t)) chosenTags.push(t);
+          tagInput.value = '';
+          renderTags();
+        }
+      };
+      tagInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ',') { e.preventDefault(); addTypedTag(); }
+        else if (e.key === 'Backspace' && !tagInput.value && chosenTags.length) {
+          chosenTags.pop();
+          renderTags();
+        }
+      });
+      tagInput.addEventListener('blur', addTypedTag);
       foot.querySelector('[data-cancel]').onclick = () => { hideSelection(state); close('cancel'); };
       foot.querySelector('[data-save]').onclick = async () => {
+        addTypedTag();
         const note = body.querySelector('#noteText').value.trim();
         if (existing) {
           existing.note = note;
           existing.color = chosen;
+          existing.tags = normalizeTags(chosenTags);
           close('save');
           await db.putHighlight(existing);
           const marks = state.article?.querySelectorAll(`mark[data-hl-id="${CSS.escape(existing.id)}"]`) || [];
           marks.forEach(mark => { mark.className = `hl ${markClass(chosen)}`; });
           toast('Note saved', 'ok');
+          onSaved?.(existing);
         } else {
-          const rec = await createHighlightFromSelection(state, chosen, note, snapshot);
+          const rec = await createHighlightFromSelection(state, chosen, note, snapshot, chosenTags);
           close('save');
           if (!rec) hideSelection(state);
         }
@@ -1902,7 +1965,7 @@ function openNoteDialog(state, { color = 'amber', existing = null } = {}) {
 
 function openHighlightMenu(state, rec, x, y) {
   contextMenu(x, y, [
-    { label: rec.note ? 'Edit note' : 'Add a note', icon: 'note', onSelect: () => openNoteDialog(state, { existing: rec }) },
+    { label: rec.note || (rec.tags || []).length ? 'Edit note & tags' : 'Add a note', icon: 'note', onSelect: () => openNoteDialog(state, { existing: rec }) },
     { label: 'Copy passage', icon: 'copy', onSelect: async () => { const ok = await copyText(rec.text); toast(ok ? 'Copied' : 'Could not copy', ok ? 'ok' : 'err'); } },
     { sep: true },
     {

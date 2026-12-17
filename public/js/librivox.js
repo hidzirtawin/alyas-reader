@@ -473,6 +473,71 @@ function clearAlongHighlight() {
   document.querySelectorAll('.lv-along').forEach(el => el.classList.remove('lv-along'));
 }
 
+/* The text the read-along highlight follows: the visible chapter's
+   paragraphs and headings, long enough to be worth mapping. */
+function readAlongElements() {
+  return [...document.querySelectorAll('#readerStage p, #readerStage h1, #readerStage h2, #readerStage h3, #readerStage h4, #readerStage li, #readerStage blockquote')]
+    .filter(el => el.textContent.trim().length >= 40);
+}
+
+/* How far through the chapter's text a node sits, as a 0..1 fraction.
+   Used to jump the recording to a chosen sentence. */
+export function librivoxTextFractionFor(node) {
+  if (!node) return null;
+  const elements = readAlongElements();
+  if (!elements.length) return null;
+  const total = elements.reduce((sum, el) => sum + el.textContent.length, 0) || 1;
+  const el = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+  let cumulative = 0;
+  for (const item of elements) {
+    if (item === el) {
+      let offset = 0;
+      if (node.nodeType === Node.TEXT_NODE) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let cur;
+        while ((cur = walker.nextNode())) {
+          if (cur === node) { offset += node.offset || 0; break; }
+          offset += cur.textContent.length;
+        }
+      }
+      return clamp((cumulative + offset) / total, 0, 1);
+    }
+    cumulative += item.textContent.length;
+  }
+  return null;
+}
+
+/* Which ebook the active recording is reading along with. */
+export function librivoxReadAlongBookId() {
+  return state.readAlong?.bookId || '';
+}
+
+/* Jump the playing recording to a point in the ebook text and keep
+   playing. The estimate mirrors the read-along mapping, so it lands near
+   the chosen sentence rather than exactly on it. */
+export function librivoxSeekToTextFraction(fraction) {
+  const audio = state.audio;
+  const section = currentSection();
+  if (!audio || !section || !audio.src) return null;
+  const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (section.seconds || 0);
+  if (!duration) return null;
+  const f = clamp(Number(fraction) || 0, 0, 1);
+  // Long sections carry a short announcement intro and outro.
+  const target = duration >= 180
+    ? clamp(12 + f * Math.max(1, duration - 24), 0, duration)
+    : clamp(f * duration, 0, duration);
+  try { audio.currentTime = target; } catch { return null; }
+  state.wantPlay = true;
+  if (audio.paused) audio.play().catch(() => {});
+  syncUi();
+  return target;
+}
+
+/* "1:23" / "1:02:03" */
+export function librivoxTime(seconds = 0) {
+  return formatTime(seconds);
+}
+
 function stopReadAlong() {
   const active = state.readAlong;
   if (!active) return;
@@ -530,8 +595,7 @@ function tickReadAlong() {
   const fraction = duration >= 180
     ? clamp((current - 12) / Math.max(1, duration - 24), 0, 1)
     : clamp(current / duration, 0, 1);
-  const elements = [...document.querySelectorAll('#readerStage p, #readerStage h1, #readerStage h2, #readerStage h3, #readerStage h4, #readerStage li, #readerStage blockquote')]
-    .filter(el => el.textContent.trim().length >= 40);
+  const elements = readAlongElements();
   if (!elements.length) return;
   const total = elements.reduce((sum, el) => sum + el.textContent.length, 0) || 1;
   let target = elements[elements.length - 1];

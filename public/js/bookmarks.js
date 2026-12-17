@@ -2,7 +2,7 @@
 
 import { db } from './db.js';
 import { toast, coverHTML } from './ui.js';
-import { editHighlight } from './reader.js';
+import { editHighlight, readHighlightFromMarks } from './reader.js';
 import {
   $, esc, icon, formatRelative, downloadBlob, formatDate,
 } from './util.js';
@@ -170,6 +170,7 @@ function highlightRow(item, book) {
         ${(item.tags || []).length ? `<div class="hl-tags">${item.tags.map(t => `<button class="tag-chip" data-mark-tag="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
       </div>
       <div class="mark-actions">
+        <button class="icon-btn" data-read-highlight="${esc(item.id)}" aria-label="Read from here" title="Read from here">${icon('play')}</button>
         <button class="icon-btn" data-edit-highlight="${esc(item.id)}" aria-label="Edit note and tags" title="Edit note and tags">${icon('edit')}</button>
         <button class="icon-btn" data-delete-highlight="${esc(item.id)}" aria-label="Delete highlight" title="Delete highlight">${icon('trash')}</button>
       </div>
@@ -258,6 +259,14 @@ function onMarksClick(app, e, tab) {
     e.stopPropagation();
     const rec = (app.highlights || []).find(h => h.id === editHl.dataset.editHighlight);
     if (rec) editHighlight(app, rec, () => renderMarks(app));
+    return;
+  }
+
+  const readHl = e.target.closest('[data-read-highlight]');
+  if (readHl) {
+    e.stopPropagation();
+    const rec = (app.highlights || []).find(h => h.id === readHl.dataset.readHighlight);
+    if (rec) readHighlightFromMarks(app, rec);
     return;
   }
 

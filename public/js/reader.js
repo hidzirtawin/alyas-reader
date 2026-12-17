@@ -8,7 +8,7 @@ import {
 import { buildReflowable, buildComicBook, isComicFormat } from './renderers.js';
 import { PdfView } from './pdfview.js';
 import { ComicView } from './comicview.js';
-import { openLibrivox, stopLibrivox, librivoxActive } from './librivox.js';
+import { openLibrivox, stopLibrivox, librivoxActive, librivoxReadAlongBookId, librivoxTextFractionFor, librivoxSeekToTextFraction, librivoxTime } from './librivox.js';
 import { openDiscover } from './discover.js';
 import { SpeechEngine, describeVoice, onPiperProgress, piperProgressLabel, piperVoiceById, piperVoiceForLanguage, piperSpeakerName, getPiperVoices, previewSpeech, stopPreview, warmPiperEngine, constrainedDevice, getPiperProgress } from './tts.js';
 import {
@@ -1448,6 +1448,9 @@ function applyStoredHighlights(state) {
     }
     wrapOffsets(state, map, found.start, found.end, h.color, h.id);
   }
+  // The stored highlights were just applied to the page, which splits text
+  // nodes: any cached sentence ranges are stale.
+  state.sentences = null;
 }
 
 function applyOneHighlight(state, h) {
@@ -1456,6 +1459,7 @@ function applyOneHighlight(state, h) {
   const found = rangeForText(map, h.text, h.offset);
   if (!found) return;
   wrapOffsets(state, map, found.start, found.end, h.color, h.id);
+  state.sentences = null;
 }
 
 function removeMark(state, id) {
@@ -1467,6 +1471,8 @@ function removeMark(state, id) {
     parent.removeChild(mark);
     parent.normalize();
   }
+  // Removing a mark re-joins text nodes; the cached sentence ranges are stale.
+  state.sentences = null;
 }
 
 /* ── progress + navigation ───────────────────────────────────────── */
@@ -1778,24 +1784,35 @@ async function handleSelectionAction(state, e) {
     return;
   }
   if (action === 'listen') {
-    if (!getPrefs().tts.enabled) { toast('Narration is off. Turn it on in Settings → Voice.', 'info'); return; }
     const snapshot = state.pendingSel;
     if (!snapshot) return;
-    const sentences = buildChapterSentences(state);
-    let index = 0;
-    try {
-      const point = resolveTextPoint(snapshot.range.startContainer, snapshot.range.startOffset);
-      if (point) {
-        const found = sentences.findIndex(s => {
-          try { return s.range.comparePoint(point.node, point.offset) === 0; } catch { return false; }
-        });
-        if (found >= 0) index = found;
-      }
-    } catch {}
+    let point = null;
+    try { point = resolveTextPoint(snapshot.range.startContainer, snapshot.range.startOffset); } catch {}
+    // When an audiobook is reading along, jump the recording to this spot
+    // instead of starting synthesized narration on top of it.
+    if (point && jumpRecordingToPoint(state, point)) return;
+    if (!getPrefs().tts.enabled) { toast('Narration is off. Turn it on in Settings → Voice.', 'info'); return; }
+    const index = sentenceIndexForPoint(state, point);
     hideSelection(state);
     if (!refs.ttsDock.classList.contains('is-open')) openDock(state);
     startTTS(state, { autoplay: true, start: index });
   }
+}
+
+/* Ask the active LibriVox recording to jump to the text position of a point
+   in the reader. The recording follows the book closely enough for a
+   character-fraction estimate, so the jump lands near the right sentence. */
+function jumpRecordingToPoint(state, point) {
+  if (!point || !librivoxActive()) return false;
+  const bookId = librivoxReadAlongBookId();
+  if (!bookId || bookId !== state.bookId) return false;
+  const fraction = librivoxTextFractionFor(point.node);
+  if (fraction == null) return false;
+  const at = librivoxSeekToTextFraction(fraction);
+  if (at == null) return false;
+  hideSelection(state);
+  toast(`Jumped to ${librivoxTime(at)} in the recording (approximate)`, 'info');
+  return true;
 }
 
 async function createHighlightFromSelection(state, color, note, snapshotOverride = null, tags = []) {
@@ -1831,6 +1848,9 @@ async function createHighlightFromSelection(state, color, note, snapshotOverride
 
   const found = rangeForText(map, rec.text, offset);
   if (found) wrapOffsets(state, map, found.start, found.end, rec.color, rec.id);
+  // Highlighting splits text nodes, which detaches the ranges the cached
+  // sentence list points at. Drop it so the next lookup rebuilds it.
+  state.sentences = null;
 
   hideSelection(state);
   window.getSelection()?.removeAllRanges();
@@ -1963,9 +1983,60 @@ function openNoteDialog(state, { color = 'amber', existing = null, onSaved = nul
   return m;
 }
 
+/* Narration can start on any sentence the reader can see: from a text
+   selection, from a highlight, or from the Marks & notes list. */
+function sentenceIndexForPoint(state, point) {
+  if (!point) return 0;
+  const sentences = buildChapterSentences(state);
+  if (!sentences.length) return 0;
+  const found = sentences.findIndex(s => {
+    try { return s.range.comparePoint(point.node, point.offset) === 0; } catch { return false; }
+  });
+  return found >= 0 ? found : 0;
+}
+
+function pointForHighlight(state, rec) {
+  const mark = state.article?.querySelector(`mark[data-hl-id="${CSS.escape(rec.id)}"]`);
+  if (!mark) return null;
+  const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+  const node = walker.nextNode();
+  if (!node) return null;
+  return { node, offset: 0 };
+}
+
+/* Start narration on the sentence a highlight covers. */
+export async function readHighlight(app, rec, { autoplay = true } = {}) {
+  if (!rec) return false;
+  if (!getPrefs().tts.enabled) { toast('Narration is off. Turn it on in Settings → Voice.', 'info'); return false; }
+  const state = app.reader;
+  if (!state || state.mode !== 'reflow') { toast('Open the book first, then read from the highlight.', 'info'); return false; }
+  let index = 0;
+  const point = pointForHighlight(state, rec);
+  if (point) index = sentenceIndexForPoint(state, point);
+  hideSelection(state);
+  if (!refs.ttsDock.classList.contains('is-open')) openDock(state);
+  await startTTS(state, { autoplay, start: index });
+  return true;
+}
+
+/* Open a book at a highlight and start narrating from that sentence. */
+export async function readHighlightFromMarks(app, rec) {
+  if (!rec) return false;
+  await app.openBook(rec.bookId, { chapterIndex: rec.chapterIndex ?? 0, highlightId: rec.id });
+  // Wait for the chapter to render before the highlight can be located.
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const state = app.reader;
+    if (state?.article?.querySelector(`mark[data-hl-id="${CSS.escape(rec.id)}"]`)) break;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  return readHighlight(app, rec);
+}
+
 function openHighlightMenu(state, rec, x, y) {
   contextMenu(x, y, [
     { label: rec.note || (rec.tags || []).length ? 'Edit note & tags' : 'Add a note', icon: 'note', onSelect: () => openNoteDialog(state, { existing: rec }) },
+    { label: 'Read from here', icon: 'play', onSelect: () => { readHighlight(state.app, rec); } },
     { label: 'Copy passage', icon: 'copy', onSelect: async () => { const ok = await copyText(rec.text); toast(ok ? 'Copied' : 'Could not copy', ok ? 'ok' : 'err'); } },
     { sep: true },
     {

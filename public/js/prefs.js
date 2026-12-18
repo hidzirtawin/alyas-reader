@@ -60,7 +60,6 @@ const DEFAULTS = {
     highlight: true,
     pronunciations: [],
     sentencePause: 0.15,
-    eq: { pitch: 1, depth: 1, tone: 1, semitones: 0, bass: 0, mid: 0, treble: 0, preset: '' },
     cast: { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },
   },
 };
@@ -72,22 +71,6 @@ function isObject(v) {
 function numOr(value, fallback) {
   const n = Number(value);
   return Number.isFinite(n) ? n : fallback;
-}
-
-/* Normalize a voice-EQ object (narrator, dialogue or a character) so every
-   field is present and numeric. */
-export function normalizeEq(eq) {
-  const src = eq && typeof eq === 'object' ? eq : {};
-  return {
-    pitch: numOr(src.pitch, 1),
-    depth: numOr(src.depth, 1),
-    tone: numOr(src.tone, 1),
-    semitones: numOr(src.semitones, 0),
-    bass: numOr(src.bass, 0),
-    mid: numOr(src.mid, 0),
-    treble: numOr(src.treble, 0),
-    preset: typeof src.preset === 'string' ? src.preset : '',
-  };
 }
 
 function merge(base, extra) {
@@ -124,7 +107,6 @@ function load() {
     autoLanguageVoice: old.autoLanguageVoice !== false,
     highlight: old.highlight !== false,
     sentencePause: Number.isFinite(Number(old.sentencePause)) ? Number(old.sentencePause) : 0.15,
-    eq: normalizeEq(old.eq),
     cast: old.cast && typeof old.cast === 'object' ? {
       enabled: old.cast.enabled === true,
       voiceId: typeof old.cast.voiceId === 'string' ? old.cast.voiceId : '',
@@ -132,13 +114,12 @@ function load() {
       dialogueSpeaker: numOr(old.cast.dialogueSpeaker, 1),
       auto: old.cast.auto !== false,
       autoBookId: typeof old.cast.autoBookId === 'string' ? old.cast.autoBookId : '',
-      eq: normalizeEq(old.cast.eq),
       characters: Array.isArray(old.cast.characters)
         ? old.cast.characters
             .filter(ch => ch && typeof ch.name === 'string' && ch.name.trim())
-            .map(ch => ({ name: ch.name.trim(), speaker: numOr(ch.speaker, 0), eq: normalizeEq(ch.eq) }))
+            .map(ch => ({ name: ch.name.trim(), speaker: numOr(ch.speaker, 0) }))
         : [],
-    } : { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '', eq: normalizeEq() },
+    } : { enabled: false, auto: true, voiceId: '', narratorSpeaker: 0, dialogueSpeaker: 1, characters: [], autoBookId: '' },
   };
   return merged;
 }

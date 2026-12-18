@@ -6,7 +6,7 @@ import { getPrefs, setTtsPrefs } from './prefs.js';
 import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
 import { normalizeForSpeech, applyPronunciations } from './text-normalize.js';
-import { processWav, eqPostActive } from './audio-post.js';
+import { processWav } from './audio-post.js';
 
 /* ── Piper voices ───────────────────────────────────────────────── */
 /* Fast voices plus the LibriVox audiobook voice, from rhasspy/piper-voices.
@@ -318,7 +318,7 @@ function escapeRegExp(value) {
 }
 
 /* If a sentence attributes its quoted speech to a known character, return that
-   character's cast entry (name/speaker/eq), otherwise null. */
+   character's cast entry (name/speaker), otherwise null. */
 export function characterMatch(text = '', characters = []) {
   if (!Array.isArray(characters) || !characters.length) return null;
   const value = String(text);
@@ -759,34 +759,7 @@ function awaitPiperJob(promise, idleLimitMs) {
   });
 }
 
-function eqKey(eq) {
-  const e = eq || {};
-  return [e.pitch, e.depth, e.tone, e.semitones, e.bass, e.mid, e.treble]
-    .map(v => (Number.isFinite(Number(v)) ? Number(v) : 0).toFixed(2))
-    .join('|');
-}
-
-function applyEqToConfig(config, eq) {
-  if (!config?.inference) return;
-  const inf = config.inference;
-  if (!config.__baseEq) {
-    config.__baseEq = {
-      length_scale: Number(inf.length_scale) || 1,
-      noise_scale: Number.isFinite(Number(inf.noise_scale)) ? Number(inf.noise_scale) : 0.667,
-      noise_w: Number.isFinite(Number(inf.noise_w)) ? Number(inf.noise_w) : 0.8,
-    };
-  }
-  const base = config.__baseEq;
-  const e = eq || {};
-  const pitch = clampNum(Number(e.pitch ?? 1) || 1, 0.6, 1.8);
-  const depth = clampNum(Number(e.depth ?? 1) || 1, 0.3, 1.6);
-  const tone = clampNum(Number(e.tone ?? 1) || 1, 0.3, 1.6);
-  inf.length_scale = clampNum(base.length_scale / pitch, 0.45, 1.9);
-  inf.noise_scale = clampNum(base.noise_scale * depth, 0, 1);
-  inf.noise_w = clampNum(base.noise_w * tone, 0, 0.9);
-}
-
-export async function piperGenerate(text, voiceId, speaker = null, { priority = 1, key = null, eq = null } = {}) {
+export async function piperGenerate(text, voiceId, speaker = null, { priority = 1, key = null } = {}) {
   await loadPiperCatalog();
   const voice = piperVoiceById(voiceId);
   piperBusy++;
@@ -795,12 +768,7 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
       notePiperActivity();
       const { engine, voiceProvider } = await getPiper();
       const sp = speaker == null ? (getPrefs().tts.piperSpeaker || 0) : speaker;
-      const eqState = eq || getPrefs().tts.eq;
       emitPiperProgress({ phase: 'generating', voiceId: voice.id, voiceName: voice.name, percent: 100 });
-      // Load the voice config once here so its inference scalars can be
-      // tuned for pitch/depth/tone before the ONNX session sees them.
-      const voiceData = await voiceProvider.fetch(voice.id);
-      applyEqToConfig(Array.isArray(voiceData) ? voiceData[0] : null, eqState);
       // Playback jobs are short and must not hang. Audiobook exports use long
       // batches on purpose, so give them a limit scaled to the text instead of
       // killing a slow but healthy render. The first chunk for a voice also
@@ -813,10 +781,10 @@ export async function piperGenerate(text, voiceId, speaker = null, { priority = 
       const result = await awaitPiperJob(engine.generate(text, voice.id, Number(sp) || 0), idleLimit);
       piperSessionVoice = voice.id;
       // Master every clip (DC removal, high-pass, edge fades, peak
-      // levelling) plus any pitch/EQ the user asked for.
+      // levelling) so sentences sit at a consistent loudness.
       try {
         const raw = await result.file.arrayBuffer();
-        const processed = processWav(raw, eqState);
+        const processed = processWav(raw);
         if (processed) return new Blob([processed], { type: 'audio/wav' });
       } catch (err) {
         console.warn('Voice post-processing failed; using raw audio.', err);
@@ -1744,9 +1712,8 @@ export class SpeechEngine {
   /* ── Piper audio fetch / cache ──────────────────────────────── */
   _effectiveVoice(text = '') {
     const tts = getPrefs().tts;
-    const narrEq = tts.eq || {};
     if (this.voice?.voiceId) {
-      return { voiceId: this.voice.voiceId, speaker: Number(this.voice.speaker) || 0, eq: this.voice.eq || narrEq };
+      return { voiceId: this.voice.voiceId, speaker: Number(this.voice.speaker) || 0 };
     }
     const voiceId = tts.piperVoice;
     const voice = piperVoiceById(voiceId);
@@ -1754,23 +1721,22 @@ export class SpeechEngine {
     if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1) {
       const character = characterMatch(text, cast.characters);
       if (character) {
-        return { voiceId, speaker: Number(character.speaker) || 0, eq: character.eq || cast.eq || narrEq };
+        return { voiceId, speaker: Number(character.speaker) || 0 };
       }
       if (isDialogueText(text)) {
         const speaker = Number(cast.dialogueSpeaker);
         if (Number.isFinite(speaker) && speaker >= 0) {
-          return { voiceId, speaker, eq: cast.eq || narrEq };
+          return { voiceId, speaker };
         }
       }
     }
-    return { voiceId, speaker: Number(tts.piperSpeaker) || 0, eq: narrEq };
+    return { voiceId, speaker: Number(tts.piperSpeaker) || 0 };
   }
 
   _cacheKey(text, voice = null) {
     const tts = getPrefs().tts;
     const v = voice || this._effectiveVoice(text);
-    const eq = v.eq || tts.eq || {};
-    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${eqKey(eq)}|${text}`;
+    return `${tts.provider}|${v.voiceId}|${v.speaker}|${tts.rate}|${text}`;
   }
 
   /* Generate upcoming text without changing the current sentence.
@@ -1861,7 +1827,7 @@ export class SpeechEngine {
         this._trimCache();
         return entry;
       }
-      const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key, eq: effective.eq });
+      const blob = await piperGenerate(text, voiceId, speaker, { priority: urgent ? 0 : 2, key });
       queueClipWrite(key, blob);
       const entry = { url: URL.createObjectURL(blob), blob, key, at: Date.now() };
       this._cache.set(key, entry);
@@ -2039,7 +2005,6 @@ export async function previewSpeech(tts, text = 'This is how I’ll read your bo
   const blob = await piperGenerate(text, tts.piperVoice, tts.piperSpeaker, {
     priority: 0,
     key: `preview|${tts.piperVoice}|${tts.piperSpeaker || 0}|${text}`,
-    eq: tts.eq,
   });
   if (token !== previewToken) return; // cancelled while generating
 

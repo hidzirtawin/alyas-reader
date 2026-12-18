@@ -2479,9 +2479,16 @@ body.has-lv-mini .tts-np { bottom: 122px; }
 .cast-characters { display: grid; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .cast-char-head { display: flex; align-items: center; gap: 8px; }
 .cast-char-head span { font-size: 10px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--ink-3); flex: 1; }
-.cast-char-row { display: flex; align-items: center; gap: 6px; }
-.cast-char-row .cast-char-name { flex: 1; min-width: 0; height: 32px; }
-.cast-char-row .cast-char-speaker { width: 46%; height: 32px; }
+/* Name on its own line, voice and actions beneath it — a name like
+   "J. R. Blake" needs the room. */
+.cast-char-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 6px; }
+.cast-char-row .cast-char-name { grid-column: 1 / -1; width: 100%; height: 32px; }
+.cast-char-row .cast-char-lines {
+  justify-self: start; min-width: 22px; padding: 2px 6px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-3);
+  font-size: 10px; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums;
+}
+.cast-char-row .cast-char-speaker { width: 100%; height: 32px; }
 .cast-char-row .icon-btn { flex: none; }
 
 /* ── Discover catalogue ─────────────────────────────────────────── */

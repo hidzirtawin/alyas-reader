@@ -18,6 +18,7 @@ import {
 import { openBookDetails } from './details.js';
 import { openVoiceModal, autoCastCharacters, autoCastForBook } from './settings.js';
 import { openDictionary } from './dictionary.js';
+import { characterMatch } from './casting.js';
 import { getSleepTimer, startSleepTimer, cancelSleepTimer, formatSleepRemaining } from './sleep.js';
 import { baseLanguage, languageName, languageMatches } from './language.js';
 import {
@@ -2784,11 +2785,48 @@ function handleDockAction(state, action) {
   if (action === 'close') closeTTS(state);
 }
 
+/* The character's name for the line being narrated, when a cast is active. */
+export function speakingCharacterName(state) {
+  const tts = getPrefs().tts;
+  const cast = tts.cast;
+  if (!cast?.enabled || !cast.characters?.length) return '';
+  if (cast.voiceId && tts.piperVoice && cast.voiceId !== tts.piperVoice) return '';
+  const engine = state?.engine;
+  const sentence = engine?.sentences?.[engine?.index];
+  const text = typeof sentence === 'string' ? sentence : (sentence?.text || '');
+  if (text) {
+    const match = characterMatch(text, cast.characters);
+    if (match) return String(match.name || '').trim();
+  }
+  // An untagged line still belongs to whoever spoke last.
+  const last = String(engine?._lastCastName || '');
+  if (last) {
+    const character = cast.characters
+      .find(c => String(c?.name || '').trim().toLowerCase() === last);
+    if (character) return String(character.name || '').trim();
+  }
+  return '';
+}
+
 function updateVoiceLabel(state) {
   if (!refs) return;
   const override = state?.engine?.voice;
-  refs.ttsVoiceLabel.textContent = override?.name ? `Piper · ${override.name}` : describeVoice();
+  const base = override?.name ? `Piper · ${override.name}` : describeVoice();
+  refs.ttsVoiceLabel.textContent = base;
   updateReaderVoiceChip(state);
+  updateSpeakerLabel(state);
+}
+
+/* Show the speaking character next to the voice name in the dock. */
+function updateSpeakerLabel(state) {
+  if (!refs?.ttsVoiceLabel) return;
+  const name = speakingCharacterName(state);
+  const base = state?.engine?.voice?.name
+    ? `Piper · ${state.engine.voice.name}`
+    : describeVoice();
+  // While a character speaks, their name is the most useful thing to read.
+  const next = name || base;
+  if (refs.ttsVoiceLabel.textContent !== next) refs.ttsVoiceLabel.textContent = next;
 }
 
 function updateReaderVoiceChip(state) {
@@ -2913,6 +2951,7 @@ function updateTTSTimeline(state) {
       state.stallNotice = false;
     }
   }
+  updateSpeakerLabel(state);
   if (state?.engine?.state === 'playing' && Date.now() - (state.lastSessionSave || 0) > 2000) {
     state.lastSessionSave = Date.now();
     rememberReadingSession(state);

@@ -6,7 +6,12 @@ import { getPrefs, setTtsPrefs } from './prefs.js';
 import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
 import { normalizeForSpeech, applyPronunciations } from './text-normalize.js';
+
+export {
+  isDialogueText, characterMatch, characterSpeaker, extractDialogueSpeakers, extractDialogueStats,
+} from './casting.js';
 import { processWav } from './audio-post.js';
+import { isDialogueText, characterMatch, hasQuotedSpeech } from './casting.js';
 
 /* ── Piper voices ───────────────────────────────────────────────── */
 /* Fast voices plus the LibriVox audiobook voice, from rhasspy/piper-voices.
@@ -300,77 +305,6 @@ export function cleanForSpeech(text = '') {
 
 /* A deliberately simple dialogue test for the two-voice cast: a quoted span
    with a real phrase, a quote plus a speech tag, or a dialogue dash. */
-export function isDialogueText(text = '') {
-  const value = String(text).trim();
-  if (!value) return false;
-  if (/^[—–-]\s+/.test(value)) return true;
-  const match = value.match(/[“"«„]([^”"»“]{1,})[”"»“]/);
-  if (!match) return false;
-  const words = match[1].trim().split(/\s+/).filter(Boolean).length;
-  if (words >= 2) return true;
-  return /\b(said|says|asked|replied|answered|whispered|shouted|cried|murmured|muttered|called|added|continued|began|thought|wondered)\b/i.test(value);
-}
-
-const SPEECH_VERBS = 'said|says|asked|replied|answered|whispered|shouted|cried|murmured|muttered|called|exclaimed|continued|added|began';
-
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/* If a sentence attributes its quoted speech to a known character, return that
-   character's cast entry (name/speaker), otherwise null. */
-export function characterMatch(text = '', characters = []) {
-  if (!Array.isArray(characters) || !characters.length) return null;
-  const value = String(text);
-  for (const character of characters) {
-    const name = String(character?.name || '').trim();
-    if (!name) continue;
-    const speaker = Number(character?.speaker);
-    if (!Number.isFinite(speaker)) continue;
-    const part = escapeRegExp(name);
-    const after = new RegExp(`(?:${SPEECH_VERBS})\\s+(?:to\\s+)?(?:the\\s+)?${part}\\b`, 'i');
-    const before = new RegExp(`\\b${part}\\s*(?:${SPEECH_VERBS})\\b`, 'i');
-    if (after.test(value) || before.test(value)) return character;
-  }
-  return null;
-}
-
-/* Speaker number for a sentence attributed to a known character. */
-export function characterSpeaker(text = '', characters = []) {
-  const character = characterMatch(text, characters);
-  if (!character) return null;
-  const speaker = Number(character.speaker);
-  return Number.isFinite(speaker) ? speaker : null;
-}
-
-/* Extract likely speaker names from dialogue tags ("hello," said Anna,
-   "yes," Anna replied). Used to auto-build a cast. */
-export function extractDialogueSpeakers(sentences = []) {
-  const counts = new Map();
-  const after = new RegExp(`(?:${SPEECH_VERBS})\\s+(?:(?:to|the|our|my|his|her|their)\\s+)?([A-Z][A-Za-z'’]+(?:\\s+[A-Z][A-Za-z'’]+){0,1})`, 'g');
-  const before = new RegExp(`(?:the\\s+)?([A-Za-z][A-Za-z'’]+(?:\\s+[A-Za-z][A-Za-z'’]+){0,1})\\s+(?:${SPEECH_VERBS})`, 'g');
-  const ignored = new Set(['he', 'she', 'it', 'they', 'we', 'you', 'i', 'the', 'and', 'but', 'then', 'this', 'that', 'there', 'here']);
-  const normalize = name => String(name).trim().toLowerCase().replace(/[’']s?$/i, '');
-  const title = name => normalize(name).replace(/\b\w/g, c => c.toUpperCase());
-  for (const entry of sentences) {
-    const text = String(entry?.text || entry || '').replace(/[\u201c\u201d]/g, '"');
-    let match;
-    after.lastIndex = 0;
-    while ((match = after.exec(text))) {
-      const name = title(match[1]);
-      if (!ignored.has(normalize(match[1]))) counts.set(name, (counts.get(name) || 0) + 1);
-    }
-    before.lastIndex = 0;
-    while ((match = before.exec(text))) {
-      const name = title(match[1]);
-      if (!ignored.has(normalize(match[1]))) counts.set(name, (counts.get(name) || 0) + 1);
-    }
-  }
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([name]) => name)
-    .filter(name => name && name.length <= 40);
-}
 /* ── Piper engine (lazy-loaded) ─────────────────────────────────── */
 /* Custom provider: official rhasspy voices + community Australian voices.
    Models are cached in IndexedDB so a downloaded voice works offline. */
@@ -1058,6 +992,7 @@ export class SpeechEngine {
     this._pauseTimer = null;
     this._wakeLock = null;
     this._errorStreak = 0;
+    this._lastCastName = '';
 
     this._lockTimer = null;
     this._hiddenAt = 0;
@@ -1169,6 +1104,7 @@ export class SpeechEngine {
   load(sentences = [], { autoplay = false, start = 0, startFraction = null, paused = false } = {}) {
     this._invalidate();
     this._wantPlaying = false;
+    this._lastCastName = '';
     this.sentences = sentences;
     this._seekFraction = startFraction == null ? null : clampNum(startFraction, 0, 0.999);
     this._chunkSeekFraction = null;
@@ -1721,12 +1657,21 @@ export class SpeechEngine {
     if (cast?.enabled && cast.voiceId === voiceId && voice?.num_speakers > 1) {
       const character = characterMatch(text, cast.characters);
       if (character) {
+        this._lastCastName = String(character.name || '').trim().toLowerCase();
         return { voiceId, speaker: Number(character.speaker) || 0 };
       }
-      if (isDialogueText(text)) {
-        const speaker = Number(cast.dialogueSpeaker);
-        if (Number.isFinite(speaker) && speaker >= 0) {
-          return { voiceId, speaker };
+      // An untagged line usually continues whoever spoke last, so the
+      // voice stays with that character instead of jumping to the
+      // generic dialogue speaker.
+      if (hasQuotedSpeech(text) || isDialogueText(text)) {
+        const last = (cast.characters || [])
+          .find(c => String(c?.name || '').trim().toLowerCase() === this._lastCastName);
+        if (last) return { voiceId, speaker: Number(last.speaker) || 0 };
+        if (isDialogueText(text)) {
+          const speaker = Number(cast.dialogueSpeaker);
+          if (Number.isFinite(speaker) && speaker >= 0) {
+            return { voiceId, speaker };
+          }
         }
       }
     }

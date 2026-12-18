@@ -10,7 +10,7 @@ import {
 import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
-  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueSpeakers,
+  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueSpeakers, extractDialogueStats,
   constrainedDevice, onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,
@@ -809,8 +809,8 @@ export function autoCastCharacters(reader) {
   const tts = getPrefs().tts;
   const voice = piperVoiceById(tts.piperVoice);
   if (!voice || voice.num_speakers <= 1) return 0;
-  const names = extractDialogueSpeakers(entries).slice(0, 12);
-  if (!names.length) return 0;
+  const stats = extractDialogueStats(entries).slice(0, 12);
+  if (!stats.length) return 0;
   const speakers = Object.values(voice.speaker_id_map || {}).map(Number).sort((a, b) => a - b);
   const used = new Set([Number(tts.piperSpeaker) || 0, Number(tts.cast?.dialogueSpeaker) || 1]);
   let fallbackIndex = 0;
@@ -818,7 +818,7 @@ export function autoCastCharacters(reader) {
     for (const id of speakers) if (!used.has(id)) { used.add(id); return id; }
     return speakers[fallbackIndex++ % Math.max(1, speakers.length)] ?? 0;
   };
-  const characters = names.map(name => ({ name, speaker: pick() }));
+  const characters = stats.map(entry => ({ name: entry.name, speaker: pick(), lines: entry.lines }));
   const currentDialogue = Number(tts.cast?.dialogueSpeaker);
   const dialogue = Number.isFinite(currentDialogue)
     ? currentDialogue
@@ -849,8 +849,8 @@ export function autoCastForBook(reader) {
   if (cast.auto === false) return 0;
   if (cast.autoBookId === bookId) return 0;
   const entries = reader.bookTimeline?.entries || [];
-  const names = extractDialogueSpeakers(entries).slice(0, 12);
-  if (!names.length) return 0;
+  const stats = extractDialogueStats(entries).slice(0, 12);
+  if (!stats.length) return 0;
   const current = piperVoiceById(tts.piperVoice);
   const voice = current?.num_speakers > 1 ? current : piperVoiceById(LIBRIVOX_VOICE_ID);
   if (!voice || voice.num_speakers <= 1) return 0;
@@ -862,7 +862,7 @@ export function autoCastForBook(reader) {
   };
   const narrator = pick();
   const dialogue = pick();
-  const characters = names.map(name => ({ name, speaker: pick() }));
+  const characters = stats.map(entry => ({ name: entry.name, speaker: pick(), lines: entry.lines }));
   setTtsPrefs({
     piperVoice: voice.id,
     piperSpeaker: narrator,
@@ -1129,11 +1129,12 @@ export async function openVoiceModal({ onSaved } = {}) {
         <button type="button" class="btn btn-sm" data-preview-dialogue>${icon('loudhailer')} Preview dialogue</button>
         <p class="hint" style="margin:6px 0 0">Narration uses the selected speaker. Quoted, untagged speech uses this one.</p>
         <div class="cast-characters">
-          <div class="cast-char-head"><span>Character voices</span>
+          <div class="cast-char-head"><span>Character voices${(draft.cast?.characters || []).length ? ` · ${draft.cast.characters.length}` : ''}</span>
             <button type="button" class="btn btn-sm" data-add-character>${icon('plus')} Add character</button>
             <button type="button" class="btn btn-sm" data-auto-cast>${icon('sparkles')} Auto-cast</button>
           </div>
           <div id="castCharList"></div>
+          <p class="hint" style="margin:8px 0 0">Auto-cast reads the book's dialogue tags and gives every character their own voice. A line without a name keeps the voice of whoever spoke last.</p>
         </div>
       </div>
     </div>`;
@@ -1159,7 +1160,9 @@ export async function openVoiceModal({ onSaved } = {}) {
       charList.innerHTML = chars.length
         ? chars.map((ch, i) => `<div class="cast-char-row">
             <input class="input cast-char-name" data-char-name="${i}" value="${esc(ch.name || '')}" placeholder="Character name">
+            ${ch.lines ? `<span class="cast-char-lines" title="${ch.lines} line${ch.lines === 1 ? '' : 's'} in this book">${ch.lines}</span>` : ''}
             <select class="select cast-char-speaker" data-char-speaker="${i}">${speakerOptions(ch.speaker)}</select>
+            <button type="button" class="icon-btn" data-char-preview="${i}" title="Hear this character" aria-label="Hear this character">${icon('play')}</button>
             <button type="button" class="icon-btn" data-char-remove="${i}" aria-label="Remove character">${icon('x')}</button>
           </div>`).join('')
         : '<p class="hint" style="margin:0">No characters yet — add one, or tap Auto-cast on an open book.</p>';
@@ -1168,6 +1171,23 @@ export async function openVoiceModal({ onSaved } = {}) {
       });
       charList.querySelectorAll('[data-char-speaker]').forEach(sel => {
         sel.onchange = () => { const i = Number(sel.dataset.charSpeaker); draft.cast.characters[i] = { ...draft.cast.characters[i], speaker: Number(sel.value) }; };
+      });
+      charList.querySelectorAll('[data-char-preview]').forEach(btn => {
+        btn.onclick = () => {
+          const i = Number(btn.dataset.charPreview);
+          const ch = draft.cast.characters[i];
+          if (!ch) return;
+          const name = String(ch.name || '').trim();
+          testVoice(btn, {
+            ...draft,
+            enabled: true,
+            provider: 'piper',
+            piperVoice: draft.piperVoice,
+            piperSpeaker: Number(ch.speaker) || 0,
+            cast: { ...(draft.cast || {}), enabled: false },
+            text: name ? `This is ${name}.` : 'This is your narrator.',
+          });
+        };
       });
       charList.querySelectorAll('[data-char-remove]').forEach(btn => {
         btn.onclick = () => { draft.cast.characters.splice(Number(btn.dataset.charRemove), 1); renderChars(); };
@@ -1340,7 +1360,7 @@ export async function openVoiceModal({ onSaved } = {}) {
     });
     try {
       stopLibrivox();
-      await previewSpeech(probe);
+      await previewSpeech(probe, probe.text);
     } catch (err) {
       toast(err.message || 'Could not play the sample.', 'err');
     } finally {

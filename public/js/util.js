@@ -295,6 +295,16 @@ function segmenter() {
   return sentenceSegmenter;
 }
 
+/* A segment ending in an initial ("J.") or a title ("Mr.") is not the end of
+   a sentence — the name continues in the next segment. */
+function shouldMergeSegment(prevText, nextText) {
+  const last = (prevText.match(/(\S+)\s*$/) || [])[1] || '';
+  const next = String(nextText || '').trim();
+  if (!next || !/^[A-Z0-9"“«„]/.test(next)) return false;
+  if (/^[A-Z]\.$/.test(last)) return last !== 'I.'; // "I." is the pronoun
+  return /^(?:Mr|Mrs|Ms|Miss|Dr|Prof|Sr|Jr|St|Fr|Rev|Hon|Gen|Col|Capt|Lt|Sgt)\.$/.test(last);
+}
+
 export function detectSentenceSegments(text) {
   const out = [];
   const seg = segmenter();
@@ -305,5 +315,15 @@ export function detectSentenceSegments(text) {
     let m;
     while ((m = re.exec(text))) out.push({ text: m[0], start: m.index });
   }
-  return out;
+  // Stitch back together names the segmenter split at an initial or title.
+  const merged = [];
+  for (const part of out) {
+    const prev = merged[merged.length - 1];
+    if (prev && shouldMergeSegment(prev.text, part.text)) {
+      prev.text += part.text;
+      continue;
+    }
+    merged.push({ text: part.text, start: part.start });
+  }
+  return merged;
 }

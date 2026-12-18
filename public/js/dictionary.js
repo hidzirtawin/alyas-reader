@@ -255,7 +255,8 @@ async function lookupWiktionarySection(word, lang) {
   }
 }
 
-export function openDictionary(rawWord, language = 'en') {
+export function openDictionary(rawWord, language = 'en', options = {}) {
+  const { actions = [], onClose = null } = options;
   const word = cleanWord(rawWord);
   if (!word) return;
   const lang = baseLanguage(language) || 'en';
@@ -279,12 +280,26 @@ export function openDictionary(rawWord, language = 'en') {
     subtitle: 'WordNet · Princeton University',
     body,
     foot: `<div style="display:flex;gap:8px;flex-wrap:wrap;width:100%">
+      ${actions.map((a, i) => `<button class="btn btn-sm" data-dict-action="${i}">${icon(a.icon || 'play')}${esc(a.label)}</button>`).join('')}
       <a class="btn btn-sm" href="${wiktionary}" target="_blank" rel="noopener noreferrer">${icon('arrow-right')} Wiktionary${lang === 'en' ? '' : ` (${esc(languageName(lang))})`}</a>
       ${lang === 'en' ? '' : `<a class="btn btn-sm" href="${webster}" target="_blank" rel="noopener noreferrer">Merriam-Webster</a>`}
     </div>`,
-    onClose: () => { if (currentModal === m) currentModal = null; },
+    onClose: (reason) => {
+      if (currentModal === m) currentModal = null;
+      onClose?.(reason);
+    },
   });
   currentModal = m;
+
+  // Extra actions (for example "read from here" in the reader).
+  m.footEl?.querySelectorAll('[data-dict-action]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const action = actions[Number(btn.dataset.dictAction)];
+      if (!action) return;
+      try { action.onSelect?.(); } catch {}
+      if (action.closePopup !== false) m.close('action');
+    });
+  });
 
   const status = body.querySelector('#dictStatus');
   const track = body.querySelector('#dictTrack');

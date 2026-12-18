@@ -658,6 +658,13 @@ function wireEvents(state) {
   // scrolling, dragging a selection, and page taps are unaffected.
   let pressTimer = null;
   let pressStart = null;
+  const hasSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const text = sel.toString().trim();
+    if (text.length < 2) return false;
+    return refs.stage?.contains(sel.getRangeAt(0).commonAncestorContainer) ?? false;
+  };
   const cancelPress = () => {
     clearTimeout(pressTimer);
     pressTimer = null;
@@ -714,13 +721,23 @@ function wireEvents(state) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.target.closest('a,button,[data-chapter-nav]')) return;
     if (state.mode === 'reflow' && state.article && !state.article.contains(e.target)) return;
-    pressStart = { x: e.clientX, y: e.clientY };
+    pressStart = { x: e.clientX, y: e.clientY, touch: e.pointerType !== 'mouse' };
     clearTimeout(pressTimer);
+    // On touch, the browser's own long-press starts a text selection after
+    // roughly half a second, so wait a little longer before offering the
+    // dictionary — otherwise the two fight over the selection.
+    const delay = pressStart.touch ? 700 : 550;
     pressTimer = setTimeout(() => {
       pressTimer = null;
       if (!pressStart) return;
       const { x, y } = pressStart;
       pressStart = null;
+      // The user is already selecting text: leave their selection alone and
+      // offer the selection toolbar (Listen, highlight, copy…) instead.
+      if (hasSelection()) {
+        showSelection(state);
+        return;
+      }
       const found = wordRangeAt(x, y);
       if (!found?.text) return;
       state.longPressAt = Date.now();
@@ -730,8 +747,27 @@ function wireEvents(state) {
         selection?.addRange(found.range);
       } catch {}
       try { navigator.vibrate?.(15); } catch {}
-      openDictionary(found.text, state.book?.language || 'en');
-    }, 550);
+      openDictionary(found.text, state.book?.language || 'en', {
+        actions: [{
+          label: 'Read from here',
+          icon: 'play',
+          onSelect: () => readFromPoint(state, found.range.startContainer, found.range.startOffset),
+        }],
+        onClose: () => {
+          // Once the lookup is dismissed, hand the selection back to the
+          // reader so the toolbar (Listen, highlight…) is available.
+          setTimeout(() => {
+            if (hasSelection()) showSelection(state);
+          }, 60);
+        },
+      });
+    }, delay);
+  };
+  // A selection that appears while the press is pending means the user is
+  // selecting text: drop the dictionary so their selection survives.
+  const onSelectionDuringPress = () => {
+    if (!pressStart) return;
+    if (hasSelection()) cancelPress();
   };
   const onPressMove = e => {
     if (pressStart && Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 12) cancelPress();
@@ -744,6 +780,7 @@ function wireEvents(state) {
   refs.stage.addEventListener('pointerup', cancelPress);
   refs.stage.addEventListener('pointercancel', cancelPress);
   refs.stage.addEventListener('contextmenu', onPressContext);
+  document.addEventListener('selectionchange', onSelectionDuringPress);
   state.cleanup.push(() => {
     cancelPress();
     refs.stage.removeEventListener('pointerdown', onPressStart);
@@ -751,6 +788,7 @@ function wireEvents(state) {
     refs.stage.removeEventListener('pointerup', cancelPress);
     refs.stage.removeEventListener('pointercancel', cancelPress);
     refs.stage.removeEventListener('contextmenu', onPressContext);
+    document.removeEventListener('selectionchange', onSelectionDuringPress);
   });
 
   const onDocDown = e => {
@@ -2002,6 +2040,15 @@ function pointForHighlight(state, rec) {
   const node = walker.nextNode();
   if (!node) return null;
   return { node, offset: 0 };
+}
+
+/* Start narration on the sentence that contains a text position. */
+function readFromPoint(state, node, offset = 0) {
+  if (!getPrefs().tts.enabled) { toast('Narration is off. Turn it on in Settings → Voice.', 'info'); return false; }
+  const index = sentenceIndexForPoint(state, { node, offset });
+  if (!refs.ttsDock.classList.contains('is-open')) openDock(state);
+  startTTS(state, { autoplay: true, start: index });
+  return true;
 }
 
 /* Start narration on the sentence a highlight covers. */

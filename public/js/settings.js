@@ -112,6 +112,14 @@ export function renderSettings(app) {
                 <span class="track"></span>
               </label>
             </div>
+            <div class="set-row">
+              <span class="set-label">Suppress iOS long-press callout</span>
+              <label class="switch">
+                <input type="checkbox" id="setSuppressIOSLongPress" ${prefs.reader.suppressIOSLongPress ? 'checked' : ''}>
+                <span class="track"></span>
+              </label>
+              <div class="set-sub">Prevent iOS from showing its native Copy/Translate/Search menu on long-press. The app’s own “Read from here” will appear instead.</div>
+            </div>
             <div class="voice-summary">
               <div class="vico">${icon(tts.enabled ? 'headphones' : 'eye-off')}</div>
               <div class="vtxt"><strong>${esc(voiceName)}</strong><span>${esc(voiceSub)}</span></div>
@@ -606,6 +614,20 @@ function onSettingsChange(app, e) {
     savePrefs({ tts: { enabled: e.target.checked } });
     renderSettings(app);
     toast(e.target.checked ? 'Narration on' : 'Silent reading on', 'ok');
+    return;
+  }
+  if (id === 'setSuppressIOSLongPress') {
+    const checked = e.target.checked;
+    savePrefs({ reader: { suppressIOSLongPress: checked } });
+    // Toggle the class on html to show/hide the CSS rule
+    const html = document.documentElement;
+    if (checked) {
+      html.classList.add('suppress-ios-long-press');
+    } else {
+      html.classList.remove('suppress-ios-long-press');
+    }
+    renderSettings(app);
+    toast(checked ? 'iOS long-press callout suppressed' : 'iOS long-press callout enabled', 'ok');
     return;
   }
   if (id === 'setSleep') {

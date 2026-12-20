@@ -872,10 +872,12 @@ textarea.input { height: auto; min-height: 84px; padding: 11px 13px; resize: ver
 /* iOS shows its own long-press callout (copy, translate, search, web…) on
    text. The reader has its own long-press lookup ("Read from here"), so
    suppress the native callout. */
-.reader-stage,
-.reader-stage *,
-.modal,
-.modal * {
+/* Suppress iOS native long-press callout (copy/translate/search/web).
+   Controlled via Settings → Voice → "Suppress iOS long-press callout". */
+.html.suppress-ios-long-press .reader-stage,
+.html.suppress-ios-long-press .reader-stage *,
+.html.suppress-ios-long-press .modal,
+.html.suppress-ios-long-press .modal * {
   -webkit-touch-callout: none;
 }
 .continuous-book { display: flex; flex-direction: column; }

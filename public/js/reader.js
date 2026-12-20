@@ -680,10 +680,51 @@ function wireEvents(state) {
         return { range: existing.cloneRange(), text: existingText };
       }
     }
+    // caretRangeFromPoint is missing on some browsers (notably iOS Safari),
+    // so fall back to hit-testing the word under the press point.
+    const wordAtPointXY = (x, y) => {
+      const stage = refs.stage;
+      if (!stage) return null;
+      const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const rect = range.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          // The point is over this text: find the word whose horizontal
+          // span contains it. A point inside the word: use the middle so
+          // the word-matching below narrows long runs like a caret would.
+          const text = node.textContent || '';
+          const wordRe = /[\p{L}][\p{L}'’-]*/gu;
+          let match;
+          while ((match = wordRe.exec(text))) {
+            const r = document.createRange();
+            r.setStart(node, match.index);
+            r.setEnd(node, match.index + match[0].length);
+            const bb = r.getBoundingClientRect();
+            if (x >= bb.left && x <= bb.right) {
+              let offset = match.index + Math.floor(match[0].length / 2);
+              if (offset > match.index + match[0].length) offset = match.index + match[0].length;
+              return { node, offset };
+            }
+          }
+          return null;
+        }
+      }
+      return null;
+    };
+    let node, offset;
     const caret = document.caretRangeFromPoint?.(x, y);
-    if (!caret) return null;
-    let node = caret.startContainer;
-    let offset = caret.startOffset;
+    if (caret) {
+      node = caret.startContainer;
+      offset = caret.startOffset;
+    } else {
+      const hit = wordAtPointXY(x, y);
+      if (!hit) return null;
+      node = hit.node;
+      offset = hit.offset;
+    }
     if (node.nodeType !== 3) {
       const child = node.childNodes?.[offset] || node.firstChild;
       if (child?.nodeType === 3) { node = child; offset = 0; }

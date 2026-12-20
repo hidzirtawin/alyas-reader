@@ -46,6 +46,7 @@ const DEFAULTS = {
     letterSpacing: 0,
     wordSpacing: 0,
     continuous: false,
+    suppressIOSLongPress: true,
   },
   tts: {
     enabled: true,

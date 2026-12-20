@@ -7,11 +7,13 @@ import { splitLongText } from './util.js';
 import { getCachedClip, queueClipWrite } from './audiocache.js';
 import { normalizeForSpeech, applyPronunciations } from './text-normalize.js';
 
-export {
-  isDialogueText, characterMatch, characterSpeaker, extractDialogueSpeakers, extractDialogueStats,
+import {
+  isDialogueText, characterMatch, characterSpeaker, extractDialogueSpeakers, extractDialogueStats, hasQuotedSpeech,
 } from './casting.js';
 import { processWav } from './audio-post.js';
-import { isDialogueText, characterMatch, hasQuotedSpeech } from './casting.js';
+export {
+  isDialogueText, characterMatch, characterSpeaker, extractDialogueSpeakers, extractDialogueStats,
+};
 
 /* ── Piper voices ───────────────────────────────────────────────── */
 /* Fast voices plus the LibriVox audiobook voice, from rhasspy/piper-voices.

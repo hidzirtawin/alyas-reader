@@ -10,7 +10,7 @@ import {
 import {
   previewSpeech, stopPreview, describeVoice,
   getPiperVoices, loadPiperCatalog, piperVoiceById, piperSpeakerName,
-  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueSpeakers, extractDialogueStats,
+  LIBRIVOX_VOICE_ID, LIBRIVOX_STUDIO_VOICE_ID, extractDialogueStats,
   constrainedDevice, onPiperProgress, piperProgressLabel,
   listCachedVoices, deleteCachedVoice, clearCachedVoices,
   importCustomVoice, removeCustomVoice,

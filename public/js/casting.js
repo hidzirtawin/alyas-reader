@@ -108,16 +108,12 @@ export function hasQuotedSpeech(text = '') {
    appear in the book. Returns [{ name, lines, sample }]. */
 export function extractDialogueStats(sentences = []) {
   const found = new Map();
-  const order = new Map();
   const bump = (rawName, sample) => {
     const name = String(rawName || '').trim();
     if (!name || name.length > 40) return;
     const key = normalizeName(name);
     if (!key || NOT_A_NAME.has(key)) return;
-    if (!found.has(key)) {
-      found.set(key, { name, lines: 0, sample: '' });
-      order.set(key, order.size);
-    }
+    if (!found.has(key)) found.set(key, { name, lines: 0, sample: '' });
     const entry = found.get(key);
     entry.lines += 1;
     if (!entry.sample && sample) entry.sample = sample;

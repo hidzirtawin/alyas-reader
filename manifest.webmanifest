@@ -1,0 +1,57 @@
+{
+  "name": "Alya’s Reader",
+  "short_name": "Alya’s Reader",
+  "description": "A private reading room: read your own books, discover free Gutenberg classics, and listen with offline voices or human LibriVox narration.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#efe9dc",
+  "theme_color": "#1b1814",
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  },
+  "file_handlers": [
+    {
+      "action": "./",
+      "accept": {
+        "application/epub+zip": [".epub"],
+        "application/pdf": [".pdf"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [".docx"],
+        "application/vnd.oasis.opendocument.text": [".odt"],
+        "application/rtf": [".rtf"],
+        "text/html": [".html", ".htm", ".xhtml"],
+        "text/plain": [".txt", ".md"],
+        "application/x-fictionbook+xml": [".fb2"],
+        "application/x-cbz": [".cbz"],
+        "application/x-cbr": [".cbr"]
+      }
+    }
+  ],
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
